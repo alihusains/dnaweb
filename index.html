@@ -1020,7 +1020,7 @@
                         <button @click="pearl.runImport()" :disabled="pearl.state.importing"
                                 class="w-full bg-indigo-600 text-white font-bold py-4 px-6 rounded-lg shadow-lg hover:bg-indigo-700 disabled:bg-indigo-300 disabled:cursor-not-allowed transition-all flex justify-center items-center gap-2">
                             <svg v-if="pearl.state.importing" class="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
-                            {{ pearl.state.importing ? 'Importing…' : 'Import Now (backup downloads first)' }}
+                            {{ pearl.state.importing ? 'Importing…' : (pearl.hasResumableProgress ? 'Resume Import (continues where it stopped)' : 'Import Now (backup downloads first)') }}
                         </button>
                         <p class="text-[11px] text-gray-400 text-center mt-2">A backup of your current data downloads automatically before anything is changed. You can Undo any import below.</p>
 
@@ -1034,12 +1034,14 @@
                             <div v-for="r in pearl.state.lastResult.results" :key="r.code" class="text-xs text-green-800">
                                 • <strong>{{ r.lang }}</strong>: {{ r.cats.toLocaleString() }} categories, {{ r.items.toLocaleString() }} items
                                 <span v-if="r.skipped"> ({{ r.skipped.toLocaleString() }} skipped)</span>
+                                <span v-if="r.resumed" class="text-green-600"> (resumed from earlier run)</span>
                                 <span v-if="r.mode === 'copy'"> — structure copied with English placeholders</span>
                                 <span v-if="r.mode === 'empty'"> — empty structure created</span>
                             </div>
                         </div>
-                        <div v-if="pearl.state.lastResult && !pearl.state.lastResult.ok" class="mt-3 bg-red-50 border border-red-200 rounded-md p-3 text-sm text-red-800">
-                            ✗ {{ pearl.state.lastResult.message }}
+                        <div v-if="pearl.state.lastResult && !pearl.state.lastResult.ok" class="mt-3 bg-red-50 border border-red-200 rounded-md p-4 text-sm text-red-800">
+                            <p class="font-semibold mb-1">✗ Import stopped: {{ pearl.state.lastResult.message }}</p>
+                            <p class="text-xs text-red-700">Nothing is lost. Click <strong>Import Now</strong> above again — it will automatically continue where it stopped. Or use <strong>Undo</strong> below to remove what was written.</p>
                         </div>
                     </div>
 
@@ -1071,11 +1073,11 @@
                                         <td class="px-4 py-2 text-xs text-gray-500">{{ (b.row_count || 0).toLocaleString() }}</td>
                                         <td class="px-4 py-2">
                                             <span :class="b.status === 'completed' ? 'bg-green-100 text-green-800' : b.status === 'rolled_back' ? 'bg-gray-100 text-gray-600' : 'bg-red-100 text-red-800'"
-                                                  class="inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium uppercase">{{ b.status === 'rolled_back' ? 'undone' : b.status }}</span>
+                                                  class="inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium uppercase">{{ b.status === 'rolled_back' ? 'undone' : (b.status === 'in_progress' ? 'interrupted' : b.status) }}</span>
                                         </td>
                                         <td class="px-4 py-2 text-xs text-gray-500">{{ b.created_at }}</td>
                                         <td class="px-4 py-2 text-right">
-                                            <button v-if="b.status === 'completed'" @click="pearl.rollbackBatch(b)" :disabled="pearl.state.rollingBack"
+                                            <button v-if="b.status === 'completed' || b.status === 'failed' || b.status === 'in_progress'" @click="pearl.rollbackBatch(b)" :disabled="pearl.state.rollingBack"
                                                     class="text-red-600 hover:text-red-900 bg-red-50 px-3 py-1 rounded text-xs disabled:opacity-50">
                                                 {{ pearl.state.rollingBack === b.batch_id ? 'Undoing…' : 'Undo' }}
                                             </button>

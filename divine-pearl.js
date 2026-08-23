@@ -296,6 +296,12 @@ export function createDivinePearl(deps) {
     });
     const addedCols = computed(() => state.extraCols.filter(e => e.action === 'add'));
 
+    // True when a previous (interrupted) run left work behind, so the next
+    // click resumes instead of starting over.
+    const hasResumableProgress = computed(() =>
+        (state.lastResult && !state.lastResult.ok) ||
+        state.history.some(b => b.status === 'failed' || b.status === 'in_progress'));
+
     const planSummary = computed(() => {
         const lines = [];
         for (const l of selectedFound.value) {
@@ -397,7 +403,7 @@ export function createDivinePearl(deps) {
     // Backup snapshot
     // ============================================================
     const snapshotTable = async (tableName, batchId) => {
-        const res = await dbExecute(`SELECT * FROM ${tableName}`);
+        const res = await withRetry(() => dbExecute(`SELECT * FROM ${tableName}`));
         const rows = res.rows;
         const SQL = await initSqlWasm();
         const bkp = new SQL.Database();
@@ -433,7 +439,7 @@ export function createDivinePearl(deps) {
             const target = e.table === state.categoryTable ? 'categories' : 'item_translations';
             const newCol = sanitizeCol(e.col);
             if (!present[target].includes(newCol.toLowerCase())) {
-                await dbExecute(`ALTER TABLE ${target} ADD COLUMN ${newCol} TEXT`);
+                await execRetry(`ALTER TABLE ${target} ADD COLUMN ${newCol} TEXT`);
             }
             map[e.key] = { target, newCol, sourceCol: e.col };
         }
@@ -446,31 +452,86 @@ export function createDivinePearl(deps) {
     const newBatchId = (tag) => `dp_${Date.now()}_${tag}_${Math.random().toString(36).slice(2, 6)}`;
 
     const getMaxId = async (table) => {
-        const res = await dbExecute(`SELECT MAX(id) AS m FROM ${table}`);
+        const res = await withRetry(() => dbExecute(`SELECT MAX(id) AS m FROM ${table}`));
         return (res.rows[0] && res.rows[0].m) || 0;
     };
 
-    const recordBatch = async (batchId, targetTable, lang, mode, rowCount, backedUp, parentBatch, extra) => {
-        await dbExecute({
+    // --- Retry helpers: transient network errors ("Load failed", fetch drops,
+    // --- Turso 5xx) are retried with backoff before surfacing to the user.
+    const withRetry = async (fn, attempts = 4) => {
+        let lastErr;
+        for (let a = 1; a <= attempts; a++) {
+            try { return await fn(); }
+            catch (err) {
+                lastErr = err;
+                const msg = String(err?.message || err);
+                const transient = /load failed|fetch|network|timeout|aborted|socket|50[0-9]|temporar/i.test(msg);
+                if (!transient || a === attempts) throw err;
+                await new Promise(r => setTimeout(r, 1000 * Math.pow(2, a - 1)));
+            }
+        }
+        throw lastErr;
+    };
+    const execRetry = (stmt) => withRetry(() => dbExecute(stmt));
+    const batchRetry = (stmts) => withRetry(() => dbBatch(stmts));
+
+    // --- Batch lifecycle: a batch is registered as 'in_progress' BEFORE any
+    // --- rows are written, and inserted ids are recorded per chunk. That way a
+    // --- crash mid-import still leaves an undoable, resumable record.
+    const startBatch = async (batchId, targetTable, lang, mode, backedUp, parentBatch, extra) => {
+        await execRetry({
             sql: `INSERT INTO divine_pearl_imports
                   (batch_id, source_file, source_table, target_table, target_language, mode, parent_batch_id, mapping_json, row_count, backed_up_rows, status, created_by)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?)`,
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'in_progress', ?)`,
             args: [
                 batchId, state.file.name,
                 targetTable === 'categories' ? state.categoryTable : state.itemTable,
                 targetTable, lang, mode, parentBatch || null,
-                JSON.stringify(extra || {}), rowCount, backedUp,
+                JSON.stringify(extra || {}), backedUp,
                 currentUser.value?.email || 'unknown'
             ]
         });
     };
 
-    const recordInserted = async (batchId, targetTable, ids) => {
-        const stmts = ids.map(id => ({
-            sql: 'INSERT INTO divine_pearl_import_rows (batch_id, target_table, inserted_id) VALUES (?, ?, ?)',
-            args: [batchId, targetTable, id]
-        }));
-        for (let i = 0; i < stmts.length; i += 500) await dbBatch(stmts.slice(i, i + 500));
+    const finishBatch = async (batchId, status, rowCount) => {
+        await execRetry({
+            sql: 'UPDATE divine_pearl_imports SET status = ?, row_count = ? WHERE batch_id = ?',
+            args: [status, rowCount, batchId]
+        });
+    };
+
+    // --- Write data stmts + their registry rows together, chunk by chunk.
+    // --- On transient failure we verify which ids already landed (the server
+    // --- may have committed while the response was lost) and only retry the rest.
+    const writeTracked = async (batchId, targetTable, stmts, insertedIds, setProgress, label) => {
+        const total = stmts.length;
+        let i = 0;
+        while (i < total) {
+            const chunk = stmts.slice(i, i + CHUNK_SIZE);
+            const chunkIds = insertedIds.slice(i, i + CHUNK_SIZE);
+            try {
+                await withRetry(async () => {
+                    // Filter out ids that already exist (safe re-entry after a lost response)
+                    const check = await dbExecute({
+                        sql: `SELECT id FROM ${targetTable} WHERE id IN (${chunkIds.map(() => '?').join(',')})`,
+                        args: chunkIds
+                    });
+                    const existing = new Set(check.rows.map(r => r.id));
+                    const keep = chunk.map((s, idx) => existing.has(chunkIds[idx]) ? null : { s, id: chunkIds[idx] }).filter(Boolean);
+                    if (keep.length === 0) return;
+                    const recStmts = keep.map(k => ({
+                        sql: 'INSERT INTO divine_pearl_import_rows (batch_id, target_table, inserted_id) VALUES (?, ?, ?)',
+                        args: [batchId, targetTable, k.id]
+                    }));
+                    await dbBatch([...keep.map(k => k.s), ...recStmts]);
+                });
+            } catch (err) {
+                throw err;
+            }
+            i += CHUNK_SIZE;
+            setProgress(`${label} ${Math.min(i, total).toLocaleString()} of ${total.toLocaleString()}`,
+                Math.round((Math.min(i, total) / Math.max(total, 1)) * 100));
+        }
     };
 
     const topoSortCategories = (rows) => {
@@ -510,7 +571,7 @@ export function createDivinePearl(deps) {
 
         // Hang under the language's existing root if there is one
         let rootParentId = null;
-        const rootRes = await dbExecute({
+        const rootRes = await execRetry({
             sql: 'SELECT id FROM categories WHERE language_code = ? AND parent_id IS NULL ORDER BY id LIMIT 1',
             args: [lang]
         });
@@ -519,7 +580,7 @@ export function createDivinePearl(deps) {
         } else {
             const langRow = (languages.value || []).find(l => l.code === lang);
             const rootId = baseId + 1;
-            await dbExecute({
+            await execRetry({
                 sql: `INSERT INTO categories (id, parent_id, sequence, lang_name, english_name, is_trans, is_last_level, language_code)
                       VALUES (?, NULL, 1, ?, ?, 0, 0, ?)`,
                 args: [rootId, langRow ? langRow.name : lang, `Divine Pearl (${lang})`, lang]
@@ -570,10 +631,12 @@ export function createDivinePearl(deps) {
         }
 
         const total = stmts.length;
-        for (let i = 0; i < total; i += CHUNK_SIZE) {
-            await dbBatch(stmts.slice(i, i + CHUNK_SIZE));
-            setProgress(`Adding ${lang} categories… ${Math.min(i + CHUNK_SIZE, total).toLocaleString()} of ${total.toLocaleString()}`,
-                Math.round(((i + CHUNK_SIZE) / total) * 100));
+        await startBatch(batchId, 'categories', lang, 'from-file', backedUp, null, { extraColumns: catExtras.map(e => e.newCol) });
+        try {
+            await writeTracked(batchId, 'categories', stmts, insertedIds, setProgress, `Adding ${lang} categories…`);
+        } catch (err) {
+            await finishBatch(batchId, 'failed', insertedIds.length).catch(() => {});
+            throw err;
         }
 
         // Persist code map + registry
@@ -581,10 +644,8 @@ export function createDivinePearl(deps) {
             sql: 'INSERT INTO divine_pearl_code_map (batch_id, source_code, new_id) VALUES (?, ?, ?)',
             args: [batchId, code, id]
         }));
-        for (let i = 0; i < mapStmts.length; i += 500) await dbBatch(mapStmts.slice(i, i + 500));
-        await recordInserted(batchId, 'categories', insertedIds);
-        await recordBatch(batchId, 'categories', lang, 'from-file', insertedIds.length, backedUp, null,
-            { extraColumns: catExtras.map(e => e.newCol) });
+        for (let i = 0; i < mapStmts.length; i += 500) await batchRetry(mapStmts.slice(i, i + 500));
+        await finishBatch(batchId, 'completed', insertedIds.length);
         return { batchId, insertedIds, records, codeToNewId };
     };
 
@@ -637,14 +698,15 @@ export function createDivinePearl(deps) {
         }
 
         const total = stmts.length;
-        for (let i = 0; i < total; i += CHUNK_SIZE) {
-            await dbBatch(stmts.slice(i, i + CHUNK_SIZE));
-            setProgress(`Adding ${lang} items… ${Math.min(i + CHUNK_SIZE, total).toLocaleString()} of ${total.toLocaleString()}`,
-                Math.round(((i + CHUNK_SIZE) / Math.max(total, 1)) * 100));
-        }
-        await recordInserted(batchId, 'item_translations', insertedIds);
-        await recordBatch(batchId, 'item_translations', lang, 'from-file', insertedIds.length, backedUp, catResult.batchId,
+        await startBatch(batchId, 'item_translations', lang, 'from-file', backedUp, catResult.batchId,
             { skipped, extraColumns: itemExtras.map(e => e.newCol) });
+        try {
+            await writeTracked(batchId, 'item_translations', stmts, insertedIds, setProgress, `Adding ${lang} items…`);
+        } catch (err) {
+            await finishBatch(batchId, 'failed', insertedIds.length).catch(() => {});
+            throw err;
+        }
+        await finishBatch(batchId, 'completed', insertedIds.length);
         return { batchId, insertedIds, records, skipped };
     };
 
@@ -660,7 +722,7 @@ export function createDivinePearl(deps) {
         let nextCatId = (await getMaxId('categories')) + 1;
 
         let rootParentId = null;
-        const rootRes = await dbExecute({
+        const rootRes = await execRetry({
             sql: 'SELECT id FROM categories WHERE language_code = ? AND parent_id IS NULL ORDER BY id LIMIT 1',
             args: [lang]
         });
@@ -668,7 +730,7 @@ export function createDivinePearl(deps) {
             rootParentId = rootRes.rows[0].id;
         } else {
             const rootId = nextCatId++;
-            await dbExecute({
+            await execRetry({
                 sql: `INSERT INTO categories (id, parent_id, sequence, lang_name, english_name, is_trans, is_last_level, language_code)
                       VALUES (?, NULL, 1, ?, ?, 0, 0, ?)`,
                 args: [rootId, langTitle, `Divine Pearl (${lang})`, lang]
@@ -697,13 +759,14 @@ export function createDivinePearl(deps) {
             catInserted.push(id);
             if (rec.code != null) tmplCodeToCloneId.set(String(rec.code), id);
         }
-        for (let i = 0; i < catStmts.length; i += CHUNK_SIZE) {
-            await dbBatch(catStmts.slice(i, i + CHUNK_SIZE));
-            setProgress(`Building ${lang} category structure… ${Math.min(i + CHUNK_SIZE, catStmts.length).toLocaleString()} of ${catStmts.length.toLocaleString()}`,
-                Math.round(((i + CHUNK_SIZE) / Math.max(catStmts.length, 1)) * 50));
+        await startBatch(catBatch, 'categories', lang, mode, catBackedUp, null, { template: template.lang });
+        try {
+            await writeTracked(catBatch, 'categories', catStmts, catInserted, setProgress, `Building ${lang} category structure…`);
+        } catch (err) {
+            await finishBatch(catBatch, 'failed', catInserted.length).catch(() => {});
+            throw err;
         }
-        await recordInserted(catBatch, 'categories', catInserted);
-        await recordBatch(catBatch, 'categories', lang, mode, catInserted.length, catBackedUp, null, { template: template.lang });
+        await finishBatch(catBatch, 'completed', catInserted.length);
 
         // Items
         const itemBatch = newBatchId(`${lang}_items_${mode}`);
@@ -726,18 +789,21 @@ export function createDivinePearl(deps) {
             });
             itemInserted.push(id);
         }
-        for (let i = 0; i < itemStmts.length; i += CHUNK_SIZE) {
-            await dbBatch(itemStmts.slice(i, i + CHUNK_SIZE));
-            setProgress(`Building ${lang} item structure… ${Math.min(i + CHUNK_SIZE, itemStmts.length).toLocaleString()} of ${itemStmts.length.toLocaleString()}`,
-                50 + Math.round(((i + CHUNK_SIZE) / Math.max(itemStmts.length, 1)) * 50));
+        await startBatch(itemBatch, 'item_translations', lang, mode, itemBackedUp, catBatch, { template: template.lang });
+        try {
+            await writeTracked(itemBatch, 'item_translations', itemStmts, itemInserted, setProgress, `Building ${lang} item structure…`);
+        } catch (err) {
+            await finishBatch(itemBatch, 'failed', itemInserted.length).catch(() => {});
+            throw err;
         }
-        await recordInserted(itemBatch, 'item_translations', itemInserted);
-        await recordBatch(itemBatch, 'item_translations', lang, mode, itemInserted.length, itemBackedUp, catBatch, { template: template.lang });
+        await finishBatch(itemBatch, 'completed', itemInserted.length);
 
         return { cats: catInserted.length, items: itemInserted.length };
     };
 
     // --- Orchestrator: one click imports every selected language.
+    // --- Resumable: completed batches from a previous (interrupted) run are
+    // --- detected and reused; interrupted batches are undone and re-run.
     const runImport = async () => {
         if (state.importing) return;
         if (selectedFound.value.length === 0 && selectedMissing.value.length === 0) {
@@ -750,10 +816,34 @@ export function createDivinePearl(deps) {
         }
         state.importing = true;
         state.lastResult = null;
+        error.value = null;
         const results = [];
         try {
             await ensureRegistry();
+            await fetchHistory();
             const extraColMap = await ensureExtraColumns();
+
+            // Clean up interrupted (failed / in_progress) batches from earlier runs
+            const interrupted = state.history.filter(b => b.status === 'failed' || b.status === 'in_progress');
+            for (const b of interrupted) {
+                state.progress = { message: `Cleaning up interrupted ${b.target_language} ${b.target_table} import…`, percent: 0 };
+                await undoBatchRows(b);
+            }
+            if (interrupted.length > 0) await fetchHistory();
+
+            // Clean up ORPHAN rows: rows written by an older version of the
+            // importer that crashed before it could record them. Any row that
+            // belongs to an imported Divine Pearl category but is not tracked
+            // in the registry can only be debris from an interrupted run.
+            for (const b of state.history.filter(b => b.target_table === 'categories' && b.status === 'completed')) {
+                state.progress = { message: `Checking ${b.target_language} for leftover rows…`, percent: 0 };
+                await execRetry({
+                    sql: `DELETE FROM item_translations
+                          WHERE category_id IN (SELECT new_id FROM divine_pearl_code_map WHERE batch_id = ?)
+                            AND id NOT IN (SELECT inserted_id FROM divine_pearl_import_rows)`,
+                    args: [b.batch_id]
+                });
+            }
 
             // Jobs: file languages first (English first so it can serve as template)
             const ordered = [...selectedFound.value].sort((a, b) => (a.code === 'en' ? -1 : b.code === 'en' ? 1 : 0));
@@ -768,9 +858,29 @@ export function createDivinePearl(deps) {
                 const setProgress = (msg, pct) => {
                     state.progress = { message: msg, percent: Math.min(99, base + Math.round((pct / 100) * span)) };
                 };
-                const catResult = await importFoundCategories(l.code, extraColMap, setProgress);
-                const itemResult = await importFoundItems(l.code, catResult, extraColMap, setProgress);
-                results.push({ lang: l.name, code: l.code, cats: catResult.insertedIds.length, items: itemResult.insertedIds.length, skipped: itemResult.skipped });
+
+                // Resume: reuse completed category batch if present
+                let catResult;
+                const doneCats = findCompletedBatch('categories', l.code, 'from-file');
+                if (doneCats) {
+                    setProgress(`Reusing ${l.name} categories from earlier run…`, 10);
+                    catResult = await rebuildCatResult(doneCats);
+                } else {
+                    catResult = await importFoundCategories(l.code, extraColMap, setProgress);
+                }
+
+                // Resume: reuse completed item batch if present
+                let itemResult;
+                const doneItems = findCompletedBatch('item_translations', l.code, 'from-file', catResult.batchId);
+                if (doneItems) {
+                    setProgress(`Reusing ${l.name} items from earlier run…`, 90);
+                    itemResult = await rebuildItemResult(doneItems, catResult);
+                } else {
+                    itemResult = await importFoundItems(l.code, catResult, extraColMap, setProgress);
+                }
+
+                results.push({ lang: l.name, code: l.code, cats: catResult.insertedIds.length, items: itemResult.insertedIds.length, skipped: itemResult.skipped,
+                    resumed: !!(catResult.resumed || itemResult.resumed) });
                 if (l.code === templateLang.value) {
                     template = {
                         lang: l.code,
@@ -786,8 +896,10 @@ export function createDivinePearl(deps) {
                 // Template language was not imported in this run — import it now as structure source
                 const tLang = templateLang.value || 'en';
                 const setProgress = (msg, pct) => { state.progress = { message: msg, percent: Math.min(99, pct) }; };
-                const catResult = await importFoundCategories(tLang, extraColMap, setProgress);
-                const itemResult = await importFoundItems(tLang, catResult, extraColMap, setProgress);
+                const doneCats = findCompletedBatch('categories', tLang, 'from-file');
+                const catResult = doneCats ? await rebuildCatResult(doneCats) : await importFoundCategories(tLang, extraColMap, setProgress);
+                const doneItems = findCompletedBatch('item_translations', tLang, 'from-file', catResult.batchId);
+                const itemResult = doneItems ? await rebuildItemResult(doneItems, catResult) : await importFoundItems(tLang, catResult, extraColMap, setProgress);
                 results.push({ lang: tLang.toUpperCase(), code: tLang, cats: catResult.insertedIds.length, items: itemResult.insertedIds.length, skipped: itemResult.skipped, auto: true });
                 template = { lang: tLang, rootParentId: null, catRecords: catResult.records, itemRecords: itemResult.records };
             }
@@ -799,6 +911,13 @@ export function createDivinePearl(deps) {
                 const setProgress = (msg, pct) => {
                     state.progress = { message: msg, percent: Math.min(99, base + Math.round((pct / 100) * span)) };
                 };
+                // Resume: skip if this clone already completed
+                const doneCloneCats = findCompletedBatch('categories', l.code, mode);
+                const doneCloneItems = doneCloneCats ? findCompletedBatch('item_translations', l.code, mode, doneCloneCats.batch_id) : null;
+                if (doneCloneCats && doneCloneItems) {
+                    results.push({ lang: l.name, code: l.code, cats: doneCloneCats.row_count, items: doneCloneItems.row_count, mode, resumed: true });
+                    continue;
+                }
                 const res = await importClonedLang(l.code, mode, template, setProgress);
                 results.push({ lang: l.name, code: l.code, cats: res.cats, items: res.items, mode });
             }
@@ -808,7 +927,7 @@ export function createDivinePearl(deps) {
             if (typeof fetchAllCategories === 'function') await fetchAllCategories();
         } catch (err) {
             error.value = 'Divine Pearl import stopped: ' + err.message +
-                ' — rows already written in the current batch were kept; use Undo in History below if needed.';
+                ' — nothing is lost. Click “Import Now” again to resume where it stopped, or use Undo in History below.';
             state.lastResult = { ok: false, message: err.message, results };
             try { await fetchHistory(); } catch { /* ignore */ }
         } finally {
@@ -823,38 +942,41 @@ export function createDivinePearl(deps) {
     const deleteInChunks = async (table, ids) => {
         for (let i = 0; i < ids.length; i += 500) {
             const chunk = ids.slice(i, i + 500);
-            await dbExecute({
+            await execRetry({
                 sql: `DELETE FROM ${table} WHERE id IN (${chunk.map(() => '?').join(',')})`,
                 args: chunk
             });
         }
     };
 
+    // Delete exactly the rows a batch inserted + its registry entries.
+    const undoBatchRows = async (batch) => {
+        const res = await execRetry({
+            sql: 'SELECT inserted_id FROM divine_pearl_import_rows WHERE batch_id = ?',
+            args: [batch.batch_id]
+        });
+        const ids = res.rows.map(r => r.inserted_id);
+        if (ids.length > 0) await deleteInChunks(batch.target_table, ids);
+        await execRetry({ sql: 'DELETE FROM divine_pearl_import_rows WHERE batch_id = ?', args: [batch.batch_id] });
+        await execRetry({ sql: 'DELETE FROM divine_pearl_code_map WHERE batch_id = ?', args: [batch.batch_id] });
+        await execRetry({ sql: "UPDATE divine_pearl_imports SET status = 'rolled_back' WHERE batch_id = ?", args: [batch.batch_id] });
+    };
+
     const rollbackBatch = async (batch) => {
         const label = `${batch.target_language || ''} ${batch.target_table}`.trim();
-        if (!confirm(`Undo this import?\n\n${label} — ${batch.row_count} rows will be deleted.\n(If this is a category import, its item import is undone too.)`)) return;
+        if (!confirm(`Undo this import?\n\n${label} — ${(batch.row_count || 0).toLocaleString()} rows will be deleted.\n(If this is a category import, its item import is undone too.)`)) return;
         state.rollingBack = batch.batch_id;
         try {
             await ensureRegistry();
             const targets = [batch];
             if (batch.target_table === 'categories') {
-                const depRes = await dbExecute({
-                    sql: "SELECT * FROM divine_pearl_imports WHERE parent_batch_id = ? AND status = 'completed'",
+                const depRes = await execRetry({
+                    sql: "SELECT * FROM divine_pearl_imports WHERE parent_batch_id = ? AND status IN ('completed', 'failed', 'in_progress')",
                     args: [batch.batch_id]
                 });
                 targets.push(...depRes.rows);
             }
-            for (const b of targets) {
-                const res = await dbExecute({
-                    sql: 'SELECT inserted_id FROM divine_pearl_import_rows WHERE batch_id = ?',
-                    args: [b.batch_id]
-                });
-                const ids = res.rows.map(r => r.inserted_id);
-                if (ids.length > 0) await deleteInChunks(b.target_table, ids);
-                await dbExecute({ sql: 'DELETE FROM divine_pearl_import_rows WHERE batch_id = ?', args: [b.batch_id] });
-                await dbExecute({ sql: 'DELETE FROM divine_pearl_code_map WHERE batch_id = ?', args: [b.batch_id] });
-                await dbExecute({ sql: "UPDATE divine_pearl_imports SET status = 'rolled_back' WHERE batch_id = ?", args: [b.batch_id] });
-            }
+            for (const b of targets) await undoBatchRows(b);
             await fetchHistory();
             if (typeof fetchAllCategories === 'function') await fetchAllCategories();
         } catch (err) {
@@ -862,6 +984,55 @@ export function createDivinePearl(deps) {
         } finally {
             state.rollingBack = null;
         }
+    };
+
+    // ============================================================
+    // Resume support — rebuild results from completed batches
+    // ============================================================
+    const findCompletedBatch = (table, lang, mode, parentBatchId = null) => {
+        return state.history.find(b =>
+            b.target_table === table && b.target_language === lang && b.mode === mode &&
+            b.status === 'completed' && (parentBatchId == null || b.parent_batch_id === parentBatchId)
+        ) || null;
+    };
+
+    const rebuildCatResult = async (batch) => {
+        const rowsRes = await execRetry({
+            sql: `SELECT r.inserted_id, c.parent_id, c.sequence, c.lang_name, c.english_name, c.audio_url, c.local_audio_url, c.is_trans, c.is_last_level
+                  FROM divine_pearl_import_rows r JOIN categories c ON c.id = r.inserted_id
+                  WHERE r.batch_id = ? ORDER BY r.inserted_id`,
+            args: [batch.batch_id]
+        });
+        const mapRes = await execRetry({
+            sql: 'SELECT source_code, new_id FROM divine_pearl_code_map WHERE batch_id = ?',
+            args: [batch.batch_id]
+        });
+        const codeToNewId = new Map(mapRes.rows.map(r => [String(r.source_code), r.new_id]));
+        const idToCode = new Map([...codeToNewId.entries()].map(([c, id]) => [id, c]));
+        const records = rowsRes.rows.map(r => ({
+            code: idToCode.get(r.inserted_id) ?? null,
+            parentCode: r.parent_id != null ? (idToCode.get(r.parent_id) ?? null) : null,
+            newId: r.inserted_id, parentId: r.parent_id, sequence: r.sequence,
+            englishName: r.english_name, langName: r.lang_name, isTrans: r.is_trans, isLastLevel: r.is_last_level,
+            audioUrl: r.audio_url, localAudioUrl: r.local_audio_url, extras: {}
+        }));
+        return { batchId: batch.batch_id, insertedIds: rowsRes.rows.map(r => r.inserted_id), records, codeToNewId, resumed: true };
+    };
+
+    const rebuildItemResult = async (batch, catResult) => {
+        const rowsRes = await execRetry({
+            sql: `SELECT r.inserted_id, t.category_id, t.sequence, t.arabic, t.translation, t.transliteration, t.is_visible, t.english
+                  FROM divine_pearl_import_rows r JOIN item_translations t ON t.id = r.inserted_id
+                  WHERE r.batch_id = ? ORDER BY r.inserted_id`,
+            args: [batch.batch_id]
+        });
+        const idToCode = new Map([...catResult.codeToNewId.entries()].map(([c, id]) => [id, c]));
+        const records = rowsRes.rows.map(r => ({
+            categoryCode: idToCode.get(r.category_id) ?? null,
+            sequence: r.sequence, arabic: r.arabic, translation: r.translation,
+            translit: r.transliteration, isVisible: r.is_visible, english: r.english, extras: {}
+        }));
+        return { batchId: batch.batch_id, insertedIds: rowsRes.rows.map(r => r.inserted_id), records, skipped: 0, resumed: true };
     };
 
     // ============================================================
@@ -890,7 +1061,7 @@ export function createDivinePearl(deps) {
     };
 
     return reactive({
-        state, selectedFound, selectedMissing, planSummary, addedCols, templateLang,
+        state, selectedFound, selectedMissing, planSummary, addedCols, templateLang, hasResumableProgress,
         onFilePicked, loadFile, toggleLang, toggleFillGaps, setMissingOption, setExtraAction,
         runScan, runImport, rollbackBatch, onEnter, reset, truncate,
     });
