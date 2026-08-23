@@ -780,177 +780,165 @@
                     <div class="flex justify-between items-center mb-6">
                         <div>
                             <h2 class="text-2xl font-bold text-gray-800">Divine Pearl Importer</h2>
-                            <p class="text-sm text-gray-500 mt-1">Upload an external SQLite database, map its columns, preview, and import safely with rollback.</p>
+                            <p class="text-sm text-gray-500 mt-1">Bring content from the Divine Pearls app into your CMS — every language gets the same structure.</p>
                         </div>
                         <div class="flex items-center gap-2 text-sm text-gray-500">
                             <span class="flex h-2 w-2 rounded-full bg-indigo-500"></span>
-                            Step {{ pearl.state.step }} of 4
+                            Step {{ pearl.state.step }} of 3
                         </div>
+                    </div>
+
+                    <!-- How it works -->
+                    <div class="bg-indigo-50 border border-indigo-100 rounded-lg p-4">
+                        <p class="text-sm text-indigo-900">
+                            <strong>How it works:</strong>
+                            ① Upload the Divine Pearls database file →
+                            ② Choose which languages to import (and what to do about languages the file doesn't have) →
+                            ③ Click Import. A backup downloads automatically, and you can Undo any import afterwards.
+                        </p>
                     </div>
 
                     <!-- STEP 1: Upload -->
                     <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-                        <h3 class="text-lg font-semibold text-gray-800 mb-4">1 · Upload Source Database</h3>
+                        <h3 class="text-lg font-semibold text-gray-800 mb-1">Step 1 · Upload the file</h3>
+                        <p class="text-sm text-gray-500 mb-4">Choose the Divine Pearls database file. Both normal <span class="font-mono text-xs">.sqlite</span> files and encrypted <span class="font-mono text-xs">AppDb.dat</span> files work.</p>
                         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
                             <div class="lg:col-span-2">
                                 <label class="flex flex-col items-center justify-center border-2 border-dashed border-gray-300 rounded-lg p-8 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/30 transition"
                                        :class="{ 'opacity-50 pointer-events-none': pearl.state.parsing }">
                                     <svg class="w-10 h-10 text-gray-400 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"></path></svg>
                                     <span class="text-sm font-medium text-gray-700">Click to choose a file</span>
-                                    <span class="text-xs text-gray-400 mt-1">.sqlite · .sqlite3 · .db · .dat (encrypted AppDb)</span>
+                                    <span class="text-xs text-gray-400 mt-1">.sqlite · .sqlite3 · .db · .dat</span>
                                     <input type="file" class="hidden" accept=".sqlite,.sqlite3,.db,.dat" @change="pearl.onFilePicked($event)">
                                 </label>
                                 <div v-if="pearl.state.file.name" class="mt-3 flex items-center justify-between bg-indigo-50 border border-indigo-100 rounded-md px-4 py-2">
-                                    <span class="text-sm text-indigo-800 font-medium truncate">{{ pearl.state.file.name }} <span class="text-indigo-400">({{ pearl.state.file.size }})</span></span>
+                                    <span class="text-sm text-indigo-800 font-medium truncate">✓ {{ pearl.state.file.name }} <span class="text-indigo-400">({{ pearl.state.file.size }})</span></span>
                                     <button @click="pearl.reset()" class="text-xs text-red-600 hover:underline">Remove</button>
                                 </div>
                             </div>
                             <div class="space-y-3">
                                 <label class="flex items-center gap-2 text-sm text-gray-700">
                                     <input type="checkbox" v-model="pearl.state.encrypted" class="h-4 w-4 text-indigo-600 rounded border-gray-300">
-                                    Encrypted file (AES-256-CTR AppDb.dat)
+                                    This file is encrypted
                                 </label>
                                 <div v-if="pearl.state.encrypted">
-                                    <label class="block text-xs font-medium text-gray-500 uppercase mb-1">Decryption Password</label>
-                                    <input type="password" v-model="pearl.state.password" placeholder="••••••••"
+                                    <label class="block text-xs font-medium text-gray-500 uppercase mb-1">Password</label>
+                                    <input type="password" v-model="pearl.state.password" placeholder="Enter decryption password"
                                            class="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:ring-indigo-500 focus:border-indigo-500">
-                                    <p class="mt-1 text-[10px] text-gray-400">PBKDF2-SHA1 · 10,000 iterations · IV = first 16 bytes.</p>
                                 </div>
                                 <div v-if="pearl.state.parsing" class="flex items-center gap-2 text-sm text-indigo-600">
                                     <svg class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
-                                    Parsing database…
+                                    Reading file…
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    <!-- STEP 2: Table picker -->
-                    <div v-if="pearl.state.step >= 2 && pearl.state.tables.length > 0" class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-                        <h3 class="text-lg font-semibold text-gray-800 mb-4">2 · Choose Source Table &amp; Target</h3>
-                        <div class="overflow-x-auto">
-                            <table class="min-w-full divide-y divide-gray-200">
-                                <thead class="bg-gray-50">
-                                    <tr>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Table</th>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Rows</th>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Columns</th>
-                                        <th class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase">Import As</th>
-                                    </tr>
-                                </thead>
-                                <tbody class="divide-y divide-gray-100">
-                                    <tr v-for="t in pearl.state.tables" :key="t.name" :class="pearl.state.selectedTable === t.name ? 'bg-indigo-50' : ''">
-                                        <td class="px-4 py-2 text-sm font-medium text-gray-900">{{ t.name }}</td>
-                                        <td class="px-4 py-2 text-sm text-gray-500">{{ t.rowCount.toLocaleString() }}</td>
-                                        <td class="px-4 py-2 text-sm text-gray-500">{{ t.columns.length }}</td>
-                                        <td class="px-4 py-2 text-right space-x-2">
-                                            <button @click="pearl.selectTable(t.name, 'categories')"
-                                                    :class="pearl.state.selectedTable === t.name && pearl.state.targetKind === 'categories' ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-600 hover:bg-indigo-100'"
-                                                    class="px-3 py-1 rounded text-xs font-medium transition">Categories</button>
-                                            <button @click="pearl.selectTable(t.name, 'items')"
-                                                    :class="pearl.state.selectedTable === t.name && pearl.state.targetKind === 'items' ? 'bg-indigo-600 text-white' : 'bg-indigo-50 text-indigo-600 hover:bg-indigo-100'"
-                                                    class="px-3 py-1 rounded text-xs font-medium transition">Items</button>
-                                        </td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
+                    <!-- STEP 2: Choose languages -->
+                    <div v-if="pearl.state.step >= 2" class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+                        <h3 class="text-lg font-semibold text-gray-800 mb-1">Step 2 · Choose what to import</h3>
+                        <p class="text-sm text-gray-500 mb-4">
+                            We found <strong>{{ pearl.state.categoryTable }}</strong> ({{ pearl.state.foundLangs.length ? '' : '' }}categories)
+                            <span v-if="pearl.state.itemTable"> and <strong>{{ pearl.state.itemTable }}</strong> (items)</span> in your file.
+                            Now pick the languages.
+                        </p>
 
-                    <!-- STEP 3: Mapping -->
-                    <div v-if="pearl.state.step >= 3 && pearl.state.selectedTable" class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-                        <div class="flex justify-between items-center mb-4">
-                            <h3 class="text-lg font-semibold text-gray-800">3 · Column Mapping — <span class="text-indigo-600">{{ pearl.state.selectedTable }}</span> → {{ pearl.state.targetKind }}</h3>
-                            <button @click="pearl.autoMap()" class="text-sm bg-indigo-50 text-indigo-600 px-3 py-1 rounded hover:bg-indigo-100 transition">Re-run Auto-Map</button>
-                        </div>
-
-                        <!-- Mode + language selectors -->
-                        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-                            <div>
-                                <label class="block text-xs font-medium text-gray-500 uppercase mb-1">Import Mode</label>
-                                <div class="grid grid-cols-2 gap-2">
-                                    <button @click="pearl.state.mode = 'tree'" :class="pearl.state.mode === 'tree' ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'" class="px-3 py-2 rounded-md text-xs font-medium transition">New Language Tree</button>
-                                    <button v-if="pearl.state.targetKind === 'items'" @click="pearl.state.mode = 'attach'" :class="pearl.state.mode === 'attach' ? 'bg-indigo-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'" class="px-3 py-2 rounded-md text-xs font-medium transition">Attach to Existing</button>
+                        <!-- Languages FOUND in the file -->
+                        <h4 class="text-sm font-semibold text-gray-700 mb-2">Languages found in this file</h4>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
+                            <div v-for="l in pearl.state.foundLangs" :key="l.code"
+                                 class="border rounded-lg p-4 transition"
+                                 :class="pearl.state.plan[l.code]?.import ? 'border-indigo-300 bg-indigo-50/40' : 'border-gray-200 bg-gray-50'">
+                                <div class="flex items-center justify-between mb-2">
+                                    <div class="flex items-center gap-2">
+                                        <input type="checkbox" :checked="pearl.state.plan[l.code]?.import" @change="pearl.toggleLang(l.code)"
+                                               class="h-4 w-4 text-indigo-600 rounded border-gray-300">
+                                        <span class="font-semibold text-gray-800">{{ l.name }}</span>
+                                        <span class="text-xs text-gray-400 uppercase">({{ l.code }})</span>
+                                    </div>
+                                    <span v-if="pearl.state.plan[l.code]?.import" class="text-[10px] font-medium bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full">WILL IMPORT</span>
+                                </div>
+                                <p class="text-xs text-gray-500 mb-2">
+                                    {{ l.catFilled.toLocaleString() }} of {{ l.catTotal.toLocaleString() }} category names ·
+                                    {{ l.itemFilled.toLocaleString() }} of {{ l.itemTotal.toLocaleString() }} item texts
+                                </p>
+                                <div v-if="pearl.state.plan[l.code]?.import && l.itemFilled < l.itemTotal" class="border-t border-indigo-100 pt-2">
+                                    <label class="flex items-start gap-2 text-xs text-gray-600 cursor-pointer">
+                                        <input type="checkbox" :checked="pearl.state.plan[l.code]?.fillGaps" @change="pearl.toggleFillGaps(l.code)"
+                                               class="h-3.5 w-3.5 mt-0.5 text-indigo-600 rounded border-gray-300">
+                                        <span>
+                                            <strong>Fill gaps with English.</strong>
+                                            {{ (l.itemTotal - l.itemFilled).toLocaleString() }} items have no {{ l.name }} text — use the English text instead so nothing is left empty.
+                                            <span v-if="!pearl.state.plan[l.code]?.fillGaps" class="text-gray-400">(Unticked: those items will be skipped.)</span>
+                                        </span>
+                                    </label>
                                 </div>
                             </div>
-                            <div v-if="pearl.state.mode === 'tree'">
-                                <label class="block text-xs font-medium text-gray-500 uppercase mb-1">Target Language</label>
-                                <select :value="pearl.state.targetLanguage" @change="pearl.setTargetLanguage($event.target.value)"
-                                        class="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:ring-indigo-500 focus:border-indigo-500">
-                                    <option :value="null" disabled>— select language —</option>
-                                    <option v-for="l in languages" :key="l.code" :value="l.code">{{ l.name }} ({{ l.code }})</option>
-                                </select>
-                            </div>
-                            <div v-if="pearl.state.mode === 'attach' && pearl.state.targetKind === 'items'">
-                                <label class="block text-xs font-medium text-gray-500 uppercase mb-1">Attach Under Category</label>
-                                <select v-model.number="pearl.state.attachParentId"
-                                        class="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:ring-indigo-500 focus:border-indigo-500">
-                                    <option :value="null" disabled>— select category —</option>
-                                    <option v-for="c in allCategories" :key="c.id" :value="c.id">#{{ c.id }} · {{ c.english_name }} ({{ c.language_code }})</option>
-                                </select>
-                            </div>
-                            <div v-if="pearl.state.targetKind === 'items' && pearl.state.mode === 'tree' && pearl.state.mapping.category_code">
-                                <label class="block text-xs font-medium text-gray-500 uppercase mb-1">Resolve Codes From Category Import</label>
-                                <select v-model="pearl.state.codeMapBatch"
-                                        class="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:ring-indigo-500 focus:border-indigo-500">
-                                    <option :value="null" disabled>— select completed batch —</option>
-                                    <option v-for="b in pearl.state.codeMapBatches" :key="b.batch_id" :value="b.batch_id">
-                                        {{ b.batch_id }} · {{ b.target_language }} · {{ b.row_count }} cats
-                                    </option>
-                                </select>
+                        </div>
+
+                        <!-- Languages NOT in the file -->
+                        <div v-if="pearl.state.missingLangs.length > 0">
+                            <h4 class="text-sm font-semibold text-gray-700 mb-1">Languages in your CMS but NOT in this file</h4>
+                            <p class="text-xs text-gray-500 mb-3">
+                                For example, if Gujarati isn't in the file, you can still give it the same structure so every language matches. Pick one option per language:
+                            </p>
+                            <div class="space-y-3 mb-6">
+                                <div v-for="l in pearl.state.missingLangs" :key="l.code" class="border border-gray-200 rounded-lg p-4">
+                                    <div class="font-semibold text-gray-800 mb-2">{{ l.name }} <span class="text-xs text-gray-400 uppercase">({{ l.code }})</span></div>
+                                    <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                        <button @click="pearl.setMissingOption(l.code, 'skip')"
+                                                :class="pearl.state.plan[l.code]?.missing === 'skip' ? 'border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500' : 'border-gray-200 hover:border-gray-300'"
+                                                class="text-left border rounded-md p-3 transition">
+                                            <div class="text-sm font-medium text-gray-800">Leave as-is</div>
+                                            <div class="text-[11px] text-gray-500 mt-1">Don't touch this language. Choose this if it already has its own content.</div>
+                                        </button>
+                                        <button @click="pearl.setMissingOption(l.code, 'copy')"
+                                                :class="pearl.state.plan[l.code]?.missing === 'copy' ? 'border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500' : 'border-gray-200 hover:border-gray-300'"
+                                                class="text-left border rounded-md p-3 transition">
+                                            <div class="text-sm font-medium text-gray-800">Copy structure + English text</div>
+                                            <div class="text-[11px] text-gray-500 mt-1">Same categories &amp; items as English, with English text as placeholder. Translate later in the CMS.</div>
+                                        </button>
+                                        <button @click="pearl.setMissingOption(l.code, 'empty')"
+                                                :class="pearl.state.plan[l.code]?.missing === 'empty' ? 'border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500' : 'border-gray-200 hover:border-gray-300'"
+                                                class="text-left border rounded-md p-3 transition">
+                                            <div class="text-sm font-medium text-gray-800">Create empty structure</div>
+                                            <div class="text-[11px] text-gray-500 mt-1">Same categories &amp; items, but all text left blank for you to fill in.</div>
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
 
-                        <!-- Mapping grid -->
-                        <div class="overflow-x-auto">
-                            <table class="min-w-full divide-y divide-gray-200">
-                                <thead class="bg-gray-50">
-                                    <tr>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Source Column</th>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Sample Value</th>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Fill</th>
-                                        <th class="px-4 py-2 text-center text-xs font-medium text-gray-500 uppercase"></th>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">CMS Target Field</th>
-                                    </tr>
-                                </thead>
-                                <tbody class="divide-y divide-gray-100">
-                                    <tr v-for="col in (pearl.state.tables.find(t => t.name === pearl.state.selectedTable) || { columns: [] }).columns" :key="col.name">
-                                        <td class="px-4 py-2 text-sm font-mono text-gray-900">{{ col.name }}</td>
-                                        <td class="px-4 py-2 text-xs text-gray-500 max-w-[220px] truncate" :title="col.sample">{{ pearl.truncate(col.sample, 40) }}</td>
-                                        <td class="px-4 py-2 text-xs text-gray-500">{{ col.fillRate }}%</td>
-                                        <td class="px-4 py-2 text-center text-gray-300">→</td>
-                                        <td class="px-4 py-2">
-                                            <select :value="pearl.targetKeyForSource(col.name)"
-                                                    @change="pearl.mapColumn(col.name, $event.target.value)"
-                                                    class="w-full px-2 py-1 border border-gray-300 rounded-md text-xs focus:ring-indigo-500 focus:border-indigo-500">
-                                                <option value="">— Ignore —</option>
-                                                <option v-for="def in pearl.targetDefs" :key="def.key" :value="def.key">
-                                                    {{ def.label }}{{ def.required ? ' *' : '' }}
-                                                </option>
-                                            </select>
-                                        </td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                        <p class="mt-2 text-[10px] text-gray-400">* required · ignored columns: {{ pearl.ignoredColumns.join(', ') || 'none' }}</p>
-
-                        <!-- Preview -->
-                        <div class="mt-6">
-                            <div class="flex justify-between items-center mb-2">
-                                <h4 class="text-sm font-semibold text-gray-700">Live Preview — first {{ pearl.state.previewRows.length }} transformed rows</h4>
-                                <button @click="pearl.buildPreview()" class="text-xs text-indigo-600 hover:underline">Refresh</button>
-                            </div>
-                            <div class="overflow-x-auto border border-gray-200 rounded-md">
+                        <!-- Extra columns -->
+                        <div v-if="pearl.state.extraCols.length > 0">
+                            <h4 class="text-sm font-semibold text-gray-700 mb-1">Extra data in the file</h4>
+                            <p class="text-xs text-gray-500 mb-3">
+                                These columns don't match a standard CMS field. You can ignore them, or import them as <strong>new columns</strong> so no data is lost.
+                            </p>
+                            <div class="overflow-x-auto border border-gray-200 rounded-md mb-6">
                                 <table class="min-w-full divide-y divide-gray-200">
                                     <thead class="bg-gray-50">
                                         <tr>
-                                            <th v-for="def in pearl.targetDefs" :key="def.key" class="px-3 py-2 text-left text-[10px] font-medium text-gray-500 uppercase whitespace-nowrap">{{ def.label }}</th>
+                                            <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Column</th>
+                                            <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">From table</th>
+                                            <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Filled</th>
+                                            <th class="px-4 py-2 text-right text-xs font-medium text-gray-500 uppercase">What to do</th>
                                         </tr>
                                     </thead>
-                                    <tbody class="divide-y divide-gray-100 bg-white">
-                                        <tr v-for="(row, i) in pearl.state.previewRows" :key="i">
-                                            <td v-for="def in pearl.targetDefs" :key="def.key" class="px-3 py-2 text-xs text-gray-700 max-w-[180px] truncate" :title="row[def.key]">
-                                                {{ pearl.truncate(row[def.key], 30) || '—' }}
+                                    <tbody class="divide-y divide-gray-100">
+                                        <tr v-for="e in pearl.state.extraCols" :key="e.key">
+                                            <td class="px-4 py-2 text-sm font-mono text-gray-900">{{ e.col }}</td>
+                                            <td class="px-4 py-2 text-xs text-gray-500">{{ e.table }}</td>
+                                            <td class="px-4 py-2 text-xs text-gray-500">{{ e.filled.toLocaleString() }} / {{ e.total.toLocaleString() }}</td>
+                                            <td class="px-4 py-2 text-right">
+                                                <div class="inline-flex rounded-md overflow-hidden border border-gray-200">
+                                                    <button @click="pearl.setExtraAction(e.key, 'ignore')"
+                                                            :class="e.action === 'ignore' ? 'bg-gray-700 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'"
+                                                            class="px-3 py-1 text-xs font-medium transition">Ignore</button>
+                                                    <button @click="pearl.setExtraAction(e.key, 'add')"
+                                                            :class="e.action === 'add' ? 'bg-indigo-600 text-white' : 'bg-white text-indigo-600 hover:bg-indigo-50'"
+                                                            class="px-3 py-1 text-xs font-medium transition border-l border-gray-200">Import as new column</button>
+                                                </div>
                                             </td>
                                         </tr>
                                     </tbody>
@@ -958,53 +946,103 @@
                             </div>
                         </div>
 
-                        <!-- Validation -->
-                        <div class="mt-6">
-                            <button @click="pearl.runValidation()" :disabled="pearl.state.validation.running"
-                                    class="bg-gray-800 text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-gray-900 disabled:opacity-50 transition">
-                                {{ pearl.state.validation.running ? 'Validating…' : 'Run Validation Check' }}
-                            </button>
-                            <div v-if="pearl.state.validation.done" class="mt-3 space-y-2">
-                                <div v-if="pearl.state.validation.errors.length === 0" class="bg-green-50 border border-green-200 rounded-md p-3 text-sm text-green-800">
-                                    ✓ No blocking errors. {{ pearl.state.validation.warnings.length }} warning(s).
+                        <button @click="pearl.runScan()" :disabled="pearl.state.scanning || (pearl.selectedFound.length === 0 && pearl.selectedMissing.length === 0)"
+                                class="w-full bg-indigo-600 text-white font-bold py-3 px-6 rounded-lg shadow hover:bg-indigo-700 disabled:bg-indigo-300 disabled:cursor-not-allowed transition flex justify-center items-center gap-2">
+                            <svg v-if="pearl.state.scanning" class="animate-spin h-5 w-5" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
+                            {{ pearl.state.scanning ? 'Checking data quality…' : 'Continue → Review & Import' }}
+                        </button>
+                    </div>
+
+                    <!-- STEP 3: Review + Import -->
+                    <div v-if="pearl.state.step >= 3 && pearl.state.scan" class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
+                        <h3 class="text-lg font-semibold text-gray-800 mb-4">Step 3 · Review &amp; Import</h3>
+
+                        <!-- Quality scan results -->
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-6">
+                            <div class="rounded-md p-3 border" :class="pearl.state.scan.corrupt > 0 ? 'bg-yellow-50 border-yellow-200' : 'bg-green-50 border-green-200'">
+                                <div class="text-2xl font-bold" :class="pearl.state.scan.corrupt > 0 ? 'text-yellow-700' : 'text-green-700'">{{ pearl.state.scan.corrupt.toLocaleString() }}</div>
+                                <div class="text-xs mt-1" :class="pearl.state.scan.corrupt > 0 ? 'text-yellow-800' : 'text-green-800'">
+                                    {{ pearl.state.scan.corrupt > 0 ? 'values with garbled/corrupt text — will import as-is, review later' : 'No corrupt text found ✓' }}
                                 </div>
-                                <div v-for="(e, i) in pearl.state.validation.errors" :key="'e'+i" class="bg-red-50 border border-red-200 rounded-md p-3 text-sm text-red-800">✗ {{ e }}</div>
-                                <div v-for="(w, i) in pearl.state.validation.warnings" :key="'w'+i" class="bg-yellow-50 border border-yellow-200 rounded-md p-3 text-sm text-yellow-800">⚠ {{ w }}</div>
+                            </div>
+                            <div class="rounded-md p-3 border" :class="pearl.state.scan.html > 0 ? 'bg-yellow-50 border-yellow-200' : 'bg-green-50 border-green-200'">
+                                <div class="text-2xl font-bold" :class="pearl.state.scan.html > 0 ? 'text-yellow-700' : 'text-green-700'">{{ pearl.state.scan.html.toLocaleString() }}</div>
+                                <div class="text-xs mt-1" :class="pearl.state.scan.html > 0 ? 'text-yellow-800' : 'text-green-800'">
+                                    {{ pearl.state.scan.html > 0 ? 'values contain HTML tags (like <font>) — imported as-is' : 'No HTML tags found ✓' }}
+                                </div>
+                            </div>
+                            <div class="rounded-md p-3 border" :class="pearl.state.scan.orphanCodes > 0 ? 'bg-yellow-50 border-yellow-200' : 'bg-green-50 border-green-200'">
+                                <div class="text-2xl font-bold" :class="pearl.state.scan.orphanCodes > 0 ? 'text-yellow-700' : 'text-green-700'">{{ pearl.state.scan.orphanCodes.toLocaleString() }}</div>
+                                <div class="text-xs mt-1" :class="pearl.state.scan.orphanCodes > 0 ? 'text-yellow-800' : 'text-green-800'">
+                                    {{ pearl.state.scan.orphanCodes > 0 ? 'items point to a missing category — these will be skipped' : 'All items have a valid category ✓' }}
+                                </div>
                             </div>
                         </div>
 
+                        <!-- Plan summary -->
+                        <h4 class="text-sm font-semibold text-gray-700 mb-2">What will be imported</h4>
+                        <div class="overflow-x-auto border border-gray-200 rounded-md mb-4">
+                            <table class="min-w-full divide-y divide-gray-200">
+                                <thead class="bg-gray-50">
+                                    <tr>
+                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Language</th>
+                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Categories</th>
+                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Items</th>
+                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Note</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-gray-100">
+                                    <tr v-for="line in pearl.planSummary" :key="line.code">
+                                        <td class="px-4 py-2 text-sm font-medium text-gray-900">{{ line.label }}</td>
+                                        <td class="px-4 py-2 text-sm text-gray-600">{{ typeof line.cats === 'number' ? line.cats.toLocaleString() : line.cats }}</td>
+                                        <td class="px-4 py-2 text-sm text-gray-600">{{ typeof line.items === 'number' ? line.items.toLocaleString() : line.items }}</td>
+                                        <td class="px-4 py-2 text-xs text-gray-500">{{ line.note || '—' }}</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <p v-if="pearl.addedCols.length > 0" class="text-xs text-gray-500 mb-4">
+                            ➕ New columns will be added: <span class="font-mono">{{ pearl.addedCols.map(c => c.col).join(', ') }}</span>
+                        </p>
+
                         <!-- Import button -->
-                        <div class="mt-6 border-t border-gray-100 pt-4">
-                            <button @click="pearl.runImport()" :disabled="!pearl.canImport"
-                                    class="w-full bg-indigo-600 text-white font-bold py-4 px-6 rounded-lg shadow-lg hover:bg-indigo-700 disabled:bg-indigo-300 disabled:cursor-not-allowed transition-all flex justify-center items-center gap-2">
-                                <svg v-if="pearl.state.importing" class="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
-                                {{ pearl.state.importing ? 'Importing…' : 'Import with Backup + Rollback Safety' }}
-                            </button>
-                            <p class="text-[10px] text-gray-400 text-center mt-2">A backup snapshot of the target table downloads automatically before any data is written.</p>
-                            <div v-if="pearl.state.importing" class="mt-3 bg-indigo-50 border border-indigo-200 rounded-md p-3">
-                                <span class="text-sm font-medium text-indigo-800">{{ pearl.state.progress.message }}</span>
-                                <div class="w-full bg-indigo-100 rounded-full h-2 mt-2"><div class="bg-indigo-600 h-2 rounded-full transition-all duration-300" :style="{ width: pearl.state.progress.percent + '%' }"></div></div>
+                        <button @click="pearl.runImport()" :disabled="pearl.state.importing"
+                                class="w-full bg-indigo-600 text-white font-bold py-4 px-6 rounded-lg shadow-lg hover:bg-indigo-700 disabled:bg-indigo-300 disabled:cursor-not-allowed transition-all flex justify-center items-center gap-2">
+                            <svg v-if="pearl.state.importing" class="animate-spin h-5 w-5 text-white" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
+                            {{ pearl.state.importing ? 'Importing…' : 'Import Now (backup downloads first)' }}
+                        </button>
+                        <p class="text-[11px] text-gray-400 text-center mt-2">A backup of your current data downloads automatically before anything is changed. You can Undo any import below.</p>
+
+                        <div v-if="pearl.state.importing" class="mt-3 bg-indigo-50 border border-indigo-200 rounded-md p-3">
+                            <span class="text-sm font-medium text-indigo-800">{{ pearl.state.progress.message }}</span>
+                            <div class="w-full bg-indigo-100 rounded-full h-2 mt-2"><div class="bg-indigo-600 h-2 rounded-full transition-all duration-300" :style="{ width: pearl.state.progress.percent + '%' }"></div></div>
+                        </div>
+
+                        <div v-if="pearl.state.lastResult && pearl.state.lastResult.ok" class="mt-3 bg-green-50 border border-green-200 rounded-md p-4">
+                            <div class="text-sm font-semibold text-green-800 mb-2">✓ Import complete!</div>
+                            <div v-for="r in pearl.state.lastResult.results" :key="r.code" class="text-xs text-green-800">
+                                • <strong>{{ r.lang }}</strong>: {{ r.cats.toLocaleString() }} categories, {{ r.items.toLocaleString() }} items
+                                <span v-if="r.skipped"> ({{ r.skipped.toLocaleString() }} skipped)</span>
+                                <span v-if="r.mode === 'copy'"> — structure copied with English placeholders</span>
+                                <span v-if="r.mode === 'empty'"> — empty structure created</span>
                             </div>
-                            <div v-if="pearl.state.lastResult && pearl.state.lastResult.ok" class="mt-3 bg-green-50 border border-green-200 rounded-md p-3 text-sm text-green-800">
-                                ✓ Import complete — {{ pearl.state.lastResult.inserted.toLocaleString() }} rows inserted
-                                <span v-if="pearl.state.lastResult.skipped">, {{ pearl.state.lastResult.skipped.toLocaleString() }} skipped (unresolvable category)</span>.
-                                Batch: <span class="font-mono">{{ pearl.state.lastResult.batchId }}</span>
-                            </div>
+                        </div>
+                        <div v-if="pearl.state.lastResult && !pearl.state.lastResult.ok" class="mt-3 bg-red-50 border border-red-200 rounded-md p-3 text-sm text-red-800">
+                            ✗ {{ pearl.state.lastResult.message }}
                         </div>
                     </div>
 
-                    <!-- STEP 4: History + rollback -->
+                    <!-- History + Undo -->
                     <div class="bg-white rounded-lg shadow-sm border border-gray-200 p-6">
-                        <h3 class="text-lg font-semibold text-gray-800 mb-4">4 · Import History &amp; Rollback</h3>
+                        <h3 class="text-lg font-semibold text-gray-800 mb-1">Import History &amp; Undo</h3>
+                        <p class="text-xs text-gray-500 mb-4">Every import is recorded here. Click <strong>Undo</strong> to remove exactly what that import added — nothing else is touched.</p>
                         <div v-if="pearl.state.history.length === 0" class="text-center py-4 text-gray-400 text-sm">No imports yet.</div>
                         <div v-else class="overflow-x-auto">
                             <table class="min-w-full divide-y divide-gray-200">
                                 <thead class="bg-gray-50">
                                     <tr>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Batch</th>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Source</th>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Target</th>
-                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Lang</th>
+                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Language</th>
+                                        <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">What</th>
                                         <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Rows</th>
                                         <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
                                         <th class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">When</th>
@@ -1013,20 +1051,22 @@
                                 </thead>
                                 <tbody class="divide-y divide-gray-100">
                                     <tr v-for="b in pearl.state.history" :key="b.batch_id">
-                                        <td class="px-4 py-2 text-xs font-mono text-gray-900">{{ b.batch_id }}</td>
-                                        <td class="px-4 py-2 text-xs text-gray-500">{{ b.source_file }} → {{ b.source_table }}</td>
-                                        <td class="px-4 py-2 text-xs text-gray-500">{{ b.target_table }}</td>
-                                        <td class="px-4 py-2 text-xs text-gray-500">{{ b.target_language || '—' }}</td>
+                                        <td class="px-4 py-2 text-sm font-medium text-gray-900 uppercase">{{ b.target_language || '—' }}</td>
+                                        <td class="px-4 py-2 text-xs text-gray-500">
+                                            {{ b.target_table === 'categories' ? 'Categories' : 'Items' }}
+                                            <span v-if="b.mode === 'copy'" class="text-gray-400">(copied structure)</span>
+                                            <span v-else-if="b.mode === 'empty'" class="text-gray-400">(empty structure)</span>
+                                        </td>
                                         <td class="px-4 py-2 text-xs text-gray-500">{{ (b.row_count || 0).toLocaleString() }}</td>
                                         <td class="px-4 py-2">
                                             <span :class="b.status === 'completed' ? 'bg-green-100 text-green-800' : b.status === 'rolled_back' ? 'bg-gray-100 text-gray-600' : 'bg-red-100 text-red-800'"
-                                                  class="inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium uppercase">{{ b.status }}</span>
+                                                  class="inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium uppercase">{{ b.status === 'rolled_back' ? 'undone' : b.status }}</span>
                                         </td>
                                         <td class="px-4 py-2 text-xs text-gray-500">{{ b.created_at }}</td>
                                         <td class="px-4 py-2 text-right">
                                             <button v-if="b.status === 'completed'" @click="pearl.rollbackBatch(b)" :disabled="pearl.state.rollingBack"
                                                     class="text-red-600 hover:text-red-900 bg-red-50 px-3 py-1 rounded text-xs disabled:opacity-50">
-                                                {{ pearl.state.rollingBack === b.batch_id ? 'Rolling back…' : 'Rollback' }}
+                                                {{ pearl.state.rollingBack === b.batch_id ? 'Undoing…' : 'Undo' }}
                                             </button>
                                         </td>
                                     </tr>

@@ -1,81 +1,32 @@
 // ============================================================
-// Divine Pearl — External SQLite Import Engine
+// Divine Pearl — Guided Import Wizard
 // ------------------------------------------------------------
-// Upload external SQLite files (optionally AES-256-CTR
-// encrypted AppDb.dat files), visually map columns onto the
-// CMS schema, validate, preview, then batch-import into Turso
-// with automatic backup snapshots and per-batch rollback.
+// Goal: every language in the CMS ends up with the SAME
+// structure (same categories, same items). The wizard reads a
+// Divine Pearls SQLite file (plain or AES-256-CTR encrypted
+// AppDb.dat), detects which languages it contains, and lets the
+// user pick per-language options in plain English:
 //
-// Wired into app.js via createDivinePearl(deps). All DB access
-// goes through the existing dbExecute/dbBatch wrappers.
+//   • Language found in file  → Import it (toggle)
+//   • Language NOT in file    → Leave as-is / Copy structure
+//     with English placeholders / Create empty structure
+//   • Unknown columns         → Ignore or "import as new column"
+//
+// One click imports every selected language with backup +
+// per-language undo. Wired into app.js via createDivinePearl().
 // ============================================================
 
 const { reactive, computed } = Vue;
 
-// --- AppDb.dat decryption scheme (verified byte-for-byte against
-// --- DatabaseCryptoUtil.java: PBKDF2WithHmacSHA1, 10,000 iterations,
-// --- 256-bit key, fixed salt "NamazDuasSalt026", first 16 bytes = IV,
-// --- AES/CTR/NoPadding. Password is entered by the user at runtime.
+// --- AppDb.dat decryption scheme (verified against DatabaseCryptoUtil.java:
+// --- PBKDF2WithHmacSHA1, 10,000 iterations, 256-bit key, salt "NamazDuasSalt026",
+// --- first 16 bytes = IV, AES/CTR/NoPadding). Password entered at runtime.
 const DP_SALT = new Uint8Array([78, 97, 109, 97, 122, 68, 117, 97, 115, 83, 97, 108, 116, 48, 50, 54]);
 const DP_ITERATIONS = 10000;
 
 const CHUNK_SIZE = 100;
-
-// --- Target field definitions ---
-const CATEGORY_TARGETS = [
-    { key: 'code',            label: 'Code (hierarchy key)',  required: true },
-    { key: 'parent_code',     label: 'Parent Code (ref)' },
-    { key: 'parent_id',       label: 'Parent ID (direct)',    type: 'int' },
-    { key: 'sequence',        label: 'Sequence',              type: 'int' },
-    { key: 'lang_name',       label: 'Name (Language)' },
-    { key: 'english_name',    label: 'Name (English)',        required: true },
-    { key: 'audio_url',       label: 'Audio URL' },
-    { key: 'video_url',       label: 'Video URL' },
-    { key: 'local_audio_url', label: 'Local Audio URL' },
-    { key: 'local_video_url', label: 'Local Video URL' },
-    { key: 'is_trans',        label: 'Has Transliteration',   type: 'bool' },
-    { key: 'is_last_level',   label: 'Is Last Level',         type: 'bool' },
-];
-
-const ITEM_TARGETS = [
-    { key: 'category_code',   label: 'Category Code (ref)' },
-    { key: 'category_id',     label: 'Category ID (direct)',  type: 'int' },
-    { key: 'sequence',        label: 'Sequence',              type: 'int' },
-    { key: 'language_title',  label: 'Language Title' },
-    { key: 'arabic',          label: 'Arabic' },
-    { key: 'transliteration', label: 'Transliteration' },
-    { key: 'translation',     label: 'Translation' },
-    { key: 'english',         label: 'English' },
-    { key: 'is_visible',      label: 'Visible',               type: 'bool' },
-];
-
-// Synonym dictionary for auto-mapping (normalized: lowercase, alphanumerics only)
-const SYNONYMS = {
-    code: ['code', 'catcode', 'codekey'],
-    parent_code: ['parentcode', 'parent', 'parentcatcode', 'parentcategory'],
-    parent_id: ['parentid', 'parentcatid'],
-    sequence: ['sequence', 'seq', 'sortorder', 'sort', 'ordering', 'ordernum'],
-    lang_name: ['langname', 'gujname', 'urname', 'roname', 'azname', 'arname', 'localname', 'nativename'],
-    english_name: ['englishname', 'enname', 'engname', 'nameen', 'name'],
-    audio_url: ['onlinemp3', 'audiourl', 'mp3url', 'onlineaudio'],
-    video_url: ['videourl', 'mp4url', 'onlinevideo'],
-    local_audio_url: ['localmp3', 'localaudiourl', 'offlineaudio'],
-    local_video_url: ['localmp4', 'localvideourl', 'offlinevideo'],
-    is_trans: ['istrans', 'hastransliteration', 'transavailable'],
-    is_last_level: ['islastlevel', 'isleaf', 'lastlevel'],
-    category_code: ['categorycode', 'catcode', 'fkcode'],
-    category_id: ['categoryid', 'catid', 'fkcategory'],
-    language_title: ['languagetitle', 'itemtitle', 'title'],
-    arabic: ['arabic', 'artext', 'arcontent'],
-    transliteration: ['transliteration', 'translit', 'romantext'],
-    translation: ['translation', 'content', 'maintext', 'body'],
-    english: ['english', 'encontent', 'entranslation', 'englishtranslation'],
-    is_visible: ['isvisible', 'visible', 'active'],
-};
-
 const FTS_TABLE_FILTER = /(_fts|_docsize|_segdir|_segments|_stat$|android_metadata|sqlite_)/i;
-
-const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const LANG_COL_RE = /^([a-z]{2,3})_(name|description|istrans|content|translation|transliteration)$/i;
 
 const formatBytes = (n) => {
     if (!n && n !== 0) return '';
@@ -91,58 +42,53 @@ const truncate = (v, len = 60) => {
     return s.length > len ? s.slice(0, len) + '…' : s;
 };
 
+const clean = (v) => {
+    if (v == null) return null;
+    const s = String(v).trim();
+    return s === '' ? null : s;
+};
+
+const sanitizeCol = (name) => 'dp_' + String(name).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+
 export function createDivinePearl(deps) {
     const {
         dbExecute, dbBatch, initSqlWasm, downloadFile,
-        error, isLoading, currentUser,
+        error, currentUser,
         languages, fetchLanguages, allCategories, fetchAllCategories
     } = deps;
 
-    // sql.js handle + raw rows for the uploaded file — deliberately NOT reactive (large objects)
+    // sql.js handle + raw table rows — deliberately NOT reactive (large objects)
     let srcDb = null;
-    let srcRows = [];           // all rows of the selected table (plain objects)
+    let catRows = [];     // raw rows of the detected Category table
+    let itemRows = [];    // raw rows of the detected Item table
 
     const state = reactive({
-        step: 1,
+        step: 1,                       // 1 upload · 2 plan · 3 review/import
         file: { name: null, size: null },
         encrypted: false,
         password: '',
         parsing: false,
-        tables: [],             // [{ name, rowCount, columns: [{ name, sample, fillRate }] }]
-        selectedTable: null,
-        targetKind: 'categories',   // 'categories' | 'items'
-        mode: 'tree',               // 'tree' (new language tree) | 'attach' (items under existing category)
-        targetLanguage: null,       // language code for new tree
-        attachParentId: null,       // category id for attach mode
-        codeMapBatch: null,         // categories batch_id used to resolve item category codes
-        mapping: {},                // targetKey -> sourceColumn
-        previewRows: [],
-        validation: { errors: [], warnings: [], done: false, running: false },
+
+        // analysis results
+        categoryTable: null,
+        itemTable: null,
+        foundLangs: [],                // [{ code, name, catFilled, catTotal, itemFilled, itemTotal }]
+        missingLangs: [],              // CMS languages not present in the file
+        extraCols: [],                 // [{ key, table, col, filled, total, action:'ignore'|'add' }]
+        plan: {},                      // code -> { import:bool, fillGaps:bool, missing:'skip'|'copy'|'empty' }
+
+        scan: null,                    // quick data-quality scan results
+        scanning: false,
+
         importing: false,
         progress: { message: '', percent: 0 },
-        history: [],
-        codeMapBatches: [],
         lastResult: null,
+        history: [],
         rollingBack: null,
     });
 
-    const targetDefs = computed(() => state.targetKind === 'categories' ? CATEGORY_TARGETS : ITEM_TARGETS);
-    const currentTable = () => state.tables.find(t => t.name === state.selectedTable) || null;
-    const mappedSourceCols = computed(() => new Set(Object.values(state.mapping).filter(Boolean)));
-    const ignoredColumns = computed(() => {
-        const t = currentTable();
-        if (!t) return [];
-        return t.columns.filter(c => !mappedSourceCols.value.has(c.name)).map(c => c.name);
-    });
-    const canImport = computed(() =>
-        state.validation.done &&
-        state.validation.errors.length === 0 &&
-        !state.importing &&
-        srcRows.length > 0
-    );
-
     // ============================================================
-    // Decryption (AppDb.dat → plain SQLite bytes)
+    // Decryption
     // ============================================================
     const decryptAppDb = async (buffer, password) => {
         const raw = new Uint8Array(buffer);
@@ -163,7 +109,7 @@ export function createDivinePearl(deps) {
     };
 
     // ============================================================
-    // File loading + introspection
+    // Upload + introspection
     // ============================================================
     const onFilePicked = async (event) => {
         const f = event.target.files && event.target.files[0];
@@ -187,7 +133,7 @@ export function createDivinePearl(deps) {
             if (srcDb) { try { srcDb.close(); } catch { /* ignore */ } }
             srcDb = new SQL.Database(bytes);
             state.file = { name: file.name, size: formatBytes(file.size) };
-            await introspect();
+            await analyze();
             state.step = 2;
         } catch (err) {
             error.value = 'Divine Pearl: ' + err.message;
@@ -196,252 +142,217 @@ export function createDivinePearl(deps) {
         }
     };
 
-    const introspect = async () => {
-        const tables = [];
-        const namesRes = srcDb.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
-        const names = namesRes.length ? namesRes[0].values.map(r => r[0]) : [];
-        for (const name of names) {
-            if (FTS_TABLE_FILTER.test(name)) continue;
-            try {
-                const countRes = srcDb.exec(`SELECT COUNT(*) FROM "${name}"`);
-                const rowCount = countRes[0].values[0][0];
-                const infoRes = srcDb.exec(`PRAGMA table_info("${name}")`);
-                const colNames = infoRes.length ? infoRes[0].values.map(r => r[1]) : [];
-                const columns = [];
-                for (const col of colNames) {
-                    let sample = null, filled = 0;
-                    try {
-                        const sRes = srcDb.exec(`SELECT "${col}" FROM "${name}" WHERE "${col}" IS NOT NULL AND CAST("${col}" AS TEXT) != '' LIMIT 1`);
-                        if (sRes.length && sRes[0].values.length) sample = sRes[0].values[0][0];
-                        const fRes = srcDb.exec(`SELECT COUNT(*) FROM "${name}" WHERE "${col}" IS NOT NULL AND CAST("${col}" AS TEXT) != ''`);
-                        filled = fRes[0].values[0][0];
-                    } catch { /* column unreadable */ }
-                    columns.push({ name: col, sample, fillRate: rowCount ? Math.round((filled / rowCount) * 100) : 0 });
-                }
-                tables.push({ name, rowCount, columns });
-            } catch { /* skip unreadable table */ }
-        }
-        state.tables = tables;
-        state.selectedTable = null;
-        state.previewRows = [];
-        state.validation = { errors: [], warnings: [], done: false, running: false };
+    const tableInfo = (name) => {
+        const countRes = srcDb.exec(`SELECT COUNT(*) FROM "${name}"`);
+        const rowCount = countRes[0].values[0][0];
+        const infoRes = srcDb.exec(`PRAGMA table_info("${name}")`);
+        const colNames = infoRes.length ? infoRes[0].values.map(r => r[1]) : [];
+        return { name, rowCount, colNames };
     };
 
-    // ============================================================
-    // Table selection + auto-mapping
-    // ============================================================
-    const selectTable = (tableName, kind) => {
-        state.selectedTable = tableName;
-        state.targetKind = kind || state.targetKind;
-        loadSourceRows();
-        autoMap();
-        buildPreview();
-        state.validation = { errors: [], warnings: [], done: false, running: false };
-        state.step = 3;
-    };
-
-    const loadSourceRows = () => {
-        srcRows = [];
-        const t = currentTable();
-        if (!t || !srcDb) return;
-        const stmt = srcDb.prepare(`SELECT * FROM "${t.name}"`);
-        while (stmt.step()) srcRows.push(stmt.getAsObject());
+    const loadRows = (table) => {
+        const rows = [];
+        const stmt = srcDb.prepare(`SELECT * FROM "${table}"`);
+        while (stmt.step()) rows.push(stmt.getAsObject());
         stmt.free();
+        return rows;
     };
 
-    const autoMap = () => {
-        const t = currentTable();
-        const mapping = {};
-        if (!t) { state.mapping = mapping; return; }
-        const used = new Set();
-        // Pass 1: exact normalized match on synonym list
-        for (const def of targetDefs.value) {
-            const syns = SYNONYMS[def.key] || [def.key];
-            const hit = t.columns.find(c => !used.has(c.name) && syns.includes(norm(c.name)));
-            if (hit) { mapping[def.key] = hit.name; used.add(hit.name); }
+    const countFilled = (rows, col) =>
+        rows.reduce((n, r) => n + (clean(r[col]) != null ? 1 : 0), 0);
+
+    // ============================================================
+    // Analysis — detect tables, languages, gaps, extra columns
+    // ============================================================
+    const analyze = async () => {
+        const namesRes = srcDb.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+        const names = (namesRes.length ? namesRes[0].values.map(r => r[0]) : []).filter(n => !FTS_TABLE_FILTER.test(n));
+
+        // Detect Category / Item tables by their columns
+        let catTable = null, itemTable = null;
+        const infos = {};
+        for (const n of names) {
+            try { infos[n] = tableInfo(n); } catch { /* skip */ }
         }
-        // Pass 2: substring match for remaining (min length 4 to avoid false hits like 'ar')
-        for (const def of targetDefs.value) {
-            if (mapping[def.key]) continue;
-            const nk = norm(def.key);
-            if (nk.length < 4) continue;
-            const hit = t.columns.find(c => !used.has(c.name) && (norm(c.name).includes(nk) || nk.includes(norm(c.name))) && norm(c.name).length > 2);
-            if (hit) { mapping[def.key] = hit.name; used.add(hit.name); }
+        for (const n of names) {
+            const cols = infos[n].colNames.map(c => c.toLowerCase());
+            if (!catTable && cols.includes('code') && cols.some(c => c === 'parentcode' || c === 'parent_id')) catTable = n;
+            else if (!itemTable && cols.some(c => c === 'categorycode' || c === 'category_id') && cols.some(c => c === 'arabic' || c === 'translation' || c === 'content')) itemTable = n;
         }
-        // Language-aware refinement: for per-language columns like ur_name / ur_translation,
-        // prefer the column prefixed with the selected target language code.
-        const lang = state.targetLanguage;
-        if (lang) {
-            const refine = (defKey, base) => {
-                const want = norm(lang) + base;
-                const hit = t.columns.find(c => norm(c.name) === want);
-                if (!hit) return;
-                const current = mapping[defKey];
-                if (current === hit.name) return;
-                if (current && used.has(hit.name)) return; // already claimed by another field
-                if (current) used.delete(current);
-                mapping[defKey] = hit.name;
-                used.add(hit.name);
+        // Fallback: name-based guess
+        if (!catTable) catTable = names.find(n => /categor/i.test(n)) || null;
+        if (!itemTable) itemTable = names.find(n => /^items?$|dua|hadith|ziyarat/i.test(n)) || null;
+        if (!catTable) throw new Error('Could not find a Category table (needs "code" + "parentCode" columns) in this file.');
+
+        state.categoryTable = catTable;
+        state.itemTable = itemTable;
+        catRows = loadRows(catTable);
+        itemRows = itemTable ? loadRows(itemTable) : [];
+
+        // Detect languages from prefixed columns (ur_name, ro_translation, …)
+        const langCodes = new Set();
+        const scanCols = (cols) => {
+            for (const c of cols) {
+                const m = String(c).match(LANG_COL_RE);
+                if (m) langCodes.add(m[1].toLowerCase());
+            }
+        };
+        scanCols(infos[catTable].colNames);
+        if (itemTable) scanCols(infos[itemTable].colNames);
+        // Base (unprefixed) name/translation columns = English in Divine Pearls format
+        const catCols = infos[catTable].colNames.map(c => c.toLowerCase());
+        const itemCols = itemTable ? infos[itemTable].colNames.map(c => c.toLowerCase()) : [];
+        const hasBase = catCols.includes('name') || itemCols.includes('translation');
+        if (hasBase) langCodes.add('en');
+
+        const langName = (code) => {
+            const l = (languages.value || []).find(x => x.code === code);
+            if (l) return l.name;
+            const known = { en: 'English', ur: 'Urdu', ro: 'Roman Urdu', az: 'Azerbaijani', ar: 'Arabic', gu: 'Gujarati', fr: 'French', hi: 'Hindi' };
+            return known[code] || code.toUpperCase();
+        };
+
+        const found = [...langCodes].filter(c => c !== 'ar').sort().map(code => {
+            const nameCol = code === 'en' ? 'name' : `${code}_name`;
+            const trCol = code === 'en' ? 'translation' : `${code}_translation`;
+            const catHas = catCols.includes(nameCol);
+            const itemHas = itemCols.includes(trCol);
+            return {
+                code,
+                name: langName(code),
+                catFilled: catHas ? countFilled(catRows, nameCol) : 0,
+                catTotal: catRows.length,
+                itemFilled: itemHas ? countFilled(itemRows, trCol) : 0,
+                itemTotal: itemRows.length,
+                inFile: catHas || itemHas,
             };
-            if (state.targetKind === 'categories') {
-                refine('lang_name', 'name');
-            } else {
-                refine('translation', 'translation');
-                refine('transliteration', 'transliteration');
-                refine('translation', 'content');
-            }
+        });
+        state.foundLangs = found.filter(l => l.inFile);
+
+        // CMS languages missing from the file
+        const cmsLangs = (languages.value || []).filter(l => l.code !== 'ar');
+        state.missingLangs = cmsLangs
+            .filter(l => !state.foundLangs.some(f => f.code === l.code))
+            .map(l => ({ code: l.code, name: l.name }));
+
+        // Extra (unmapped) columns the user may want to keep
+        const knownCatCols = new Set(['id', 'code', 'parentcode', 'parent_code', 'name', 'istrans', 'localmp3', 'onlinemp3', 'name_normalized', 'favcode', 'isfavourite']);
+        const knownItemCols = new Set(['id', 'quoteid', 'categorycode', 'arabic', 'translation', 'transliteration', 'content', 'isvisible']);
+        const extras = [];
+        const pushExtra = (table, col, rows) => {
+            const filled = countFilled(rows, col);
+            if (filled === 0) return; // completely empty → silently ignore
+            extras.push({ key: `${table}.${col}`, table, col, filled, total: rows.length, action: 'ignore' });
+        };
+        for (const c of infos[catTable].colNames) {
+            const lc = c.toLowerCase();
+            if (knownCatCols.has(lc) || LANG_COL_RE.test(c)) continue;
+            pushExtra(catTable, c, catRows);
         }
-        state.mapping = mapping;
-    };
-
-    const setTargetLanguage = (code) => {
-        state.targetLanguage = code;
-        if (state.selectedTable) { autoMap(); buildPreview(); }
-    };
-
-    const setTargetKind = (kind) => {
-        state.targetKind = kind;
-        if (state.selectedTable) {
-            autoMap();
-            buildPreview();
-            state.validation = { errors: [], warnings: [], done: false, running: false };
+        for (const c of (itemTable ? infos[itemTable].colNames : [])) {
+            const lc = c.toLowerCase();
+            if (knownItemCols.has(lc) || LANG_COL_RE.test(c)) continue;
+            pushExtra(itemTable, c, itemRows);
         }
-    };
+        state.extraCols = extras;
 
-    // Mapping grid helpers
-    const targetKeyForSource = (colName) => Object.keys(state.mapping).find(k => state.mapping[k] === colName) || '';
-    const mapColumn = (colName, targetKey) => {
-        const existing = Object.keys(state.mapping).find(k => state.mapping[k] === colName);
-        if (existing) delete state.mapping[existing];
-        if (targetKey) state.mapping[targetKey] = colName;
-        buildPreview();
+        // Default plan: import everything found (with English gap-filling on),
+        // leave missing languages as-is.
+        const plan = {};
+        for (const l of state.foundLangs) plan[l.code] = { import: true, fillGaps: true };
+        for (const l of state.missingLangs) plan[l.code] = { import: false, missing: 'skip' };
+        state.plan = plan;
+        state.scan = null;
+        state.lastResult = null;
     };
 
     // ============================================================
-    // Transformation
+    // Plan helpers (bound to UI)
     // ============================================================
-    const transformRow = (raw) => {
-        const out = {};
-        for (const def of targetDefs.value) {
-            const src = state.mapping[def.key];
-            let v = src ? raw[src] : null;
-            if (v != null && def.type === 'int') {
-                const n = parseInt(v, 10);
-                v = isNaN(n) ? null : n;
-            }
-            if (v != null && def.type === 'bool') {
-                v = (v === 1 || v === '1' || v === true || String(v).toLowerCase() === 'true') ? 1 : 0;
-            }
-            if (typeof v === 'string') {
-                v = v.trim();
-                if (v === '') v = null;
-            }
-            out[def.key] = v ?? null;
+    const toggleLang = (code) => {
+        state.plan[code].import = !state.plan[code].import;
+        state.scan = null;
+    };
+    const toggleFillGaps = (code) => {
+        state.plan[code].fillGaps = !state.plan[code].fillGaps;
+        state.scan = null;
+    };
+    const setMissingOption = (code, option) => {
+        state.plan[code].missing = option;
+        state.plan[code].import = option !== 'skip';
+        state.scan = null;
+    };
+    const setExtraAction = (key, action) => {
+        const e = state.extraCols.find(x => x.key === key);
+        if (e) e.action = action;
+    };
+
+    const selectedFound = computed(() => state.foundLangs.filter(l => state.plan[l.code]?.import));
+    const selectedMissing = computed(() => state.missingLangs.filter(l => (state.plan[l.code]?.missing || 'skip') !== 'skip'));
+    const templateLang = computed(() => {
+        // Structure source for copy/empty jobs — prefer English
+        if (selectedFound.value.some(l => l.code === 'en')) return 'en';
+        return selectedFound.value[0]?.code || null;
+    });
+    const addedCols = computed(() => state.extraCols.filter(e => e.action === 'add'));
+
+    const planSummary = computed(() => {
+        const lines = [];
+        for (const l of selectedFound.value) {
+            const p = state.plan[l.code];
+            const items = p.fillGaps ? l.itemTotal : l.itemFilled;
+            lines.push({
+                code: l.code, label: l.name,
+                cats: l.catTotal, items,
+                note: p.fillGaps && l.itemFilled < l.itemTotal
+                    ? `${(l.itemTotal - l.itemFilled).toLocaleString()} items will use English text as fallback`
+                    : null
+            });
         }
-        return out;
-    };
-
-    const buildPreview = () => {
-        state.previewRows = srcRows.slice(0, 5).map(transformRow);
-    };
+        for (const l of selectedMissing.value) {
+            const opt = state.plan[l.code].missing;
+            lines.push({
+                code: l.code, label: l.name,
+                cats: '—', items: '—',
+                note: opt === 'copy' ? 'Structure copied from ' + (templateLang.value || '…').toUpperCase() + ' with English placeholder text'
+                    : 'Structure created empty (fill in translations later)'
+            });
+        }
+        return lines;
+    });
 
     // ============================================================
-    // Validation
+    // Quick quality scan (runs when entering the review step)
     // ============================================================
-    const runValidation = async () => {
-        state.validation = { errors: [], warnings: [], done: false, running: true };
+    const runScan = async () => {
+        state.scanning = true;
         try {
-            const errors = [];
-            const warnings = [];
-            const defs = targetDefs.value;
-
-            // Required mappings
-            for (const def of defs) {
-                if (def.required && !state.mapping[def.key]) {
-                    errors.push(`Required field "${def.label}" has no source column mapped.`);
-                }
-            }
-            // Items in tree mode need a way to resolve categories
-            if (state.targetKind === 'items' && state.mode === 'tree' &&
-                !state.mapping.category_code && !state.mapping.category_id) {
-                errors.push('Map either "Category Code (ref)" or "Category ID (direct)" so items can be attached to categories.');
-            }
-            if (state.targetKind === 'items' && state.mode === 'tree' && !state.codeMapBatch && !state.mapping.category_id) {
-                errors.push('Select a completed Category import batch to resolve category codes (or map Category ID directly).');
-            }
-            if (state.targetKind === 'categories' && state.mode === 'tree' && !state.targetLanguage) {
-                errors.push('Select a target language for the new category tree.');
-            }
-            if (state.targetKind === 'items' && state.mode === 'attach' && !state.attachParentId) {
-                errors.push('Select the existing category to attach items to.');
-            }
-
-            // Row-level scan
-            let emptyRequired = {};
-            let fffd = 0, mojibake = 0, html = 0;
-            let seqDupes = new Set();
-            let seqSeen = new Map();
-            let orphanCodes = new Set();
-            let codeMap = null;
-            if (state.targetKind === 'items' && state.mode === 'tree' && state.codeMapBatch) {
-                codeMap = await loadCodeMap(state.codeMapBatch);
-            }
             const mojibakeRe = /Ã[\u0080-\u00BF]|Â[\u0080-\u00BF]/;
-            const lang = state.targetLanguage;
-
-            for (let i = 0; i < srcRows.length; i++) {
-                const row = transformRow(srcRows[i]);
-                for (const def of defs) {
-                    if (def.required && (row[def.key] == null || row[def.key] === '')) {
-                        emptyRequired[def.key] = (emptyRequired[def.key] || 0) + 1;
-                    }
-                }
-                for (const def of defs) {
-                    const v = row[def.key];
-                    if (typeof v !== 'string') continue;
-                    if (v.includes('\uFFFD')) fffd++;
-                    if (mojibakeRe.test(v)) mojibake++;
-                    if (/<[a-z][\s\S]*?>/i.test(v)) html++;
-                }
-                // Script checks (warnings only — source DBs may legitimately mix scripts)
-                if (typeof row.arabic === 'string' && row.arabic && !/[\u0600-\u06FF]/.test(row.arabic)) {
-                    if (!runValidation._arabicWarned) { warnings.push('Some "Arabic" values contain no Arabic script characters.'); runValidation._arabicWarned = true; }
-                }
-                if (lang === 'gu' && typeof row.lang_name === 'string' && row.lang_name && !/[\u0A80-\u0AFF]/.test(row.lang_name)) {
-                    if (!runValidation._guWarned) { warnings.push('Some "Name (Language)" values contain no Gujarati characters for target language Gujarati.'); runValidation._guWarned = true; }
-                }
-                // Duplicate sequences within import set
-                const seqKey = state.targetKind === 'items'
-                    ? `${row.category_code ?? row.category_id}|${row.sequence}`
-                    : `${row.parent_code ?? row.parent_id}|${row.sequence}`;
-                if (row.sequence != null) {
-                    if (seqSeen.has(seqKey)) seqDupes.add(seqKey);
-                    seqSeen.set(seqKey, true);
-                }
-                // Orphan category codes for items
-                if (state.targetKind === 'items' && state.mode === 'tree' && codeMap && row.category_code != null) {
-                    if (!codeMap.has(String(row.category_code))) orphanCodes.add(String(row.category_code));
-                }
+            let corrupt = 0, html = 0, orphanCodes = 0;
+            const catCodes = new Set(catRows.map(r => clean(r.code)).filter(Boolean).map(String));
+            const check = (v) => {
+                if (typeof v !== 'string') return;
+                if (v.includes('\uFFFD')) corrupt++;
+                else if (mojibakeRe.test(v)) corrupt++;
+                if (/<[a-z][\s\S]*?>/i.test(v)) html++;
+            };
+            for (const r of catRows) { check(r.name); }
+            for (const r of itemRows) {
+                check(r.arabic); check(r.translation);
+                const cc = clean(r.categoryCode ?? r.category_code);
+                if (cc != null && !catCodes.has(String(cc))) orphanCodes++;
             }
-
-            for (const [key, count] of Object.entries(emptyRequired)) {
-                const def = defs.find(d => d.key === key);
-                errors.push(`${count.toLocaleString()} rows have an empty required field "${def.label}".`);
-            }
-            if (fffd > 0) errors.push(`${fffd.toLocaleString()} values contain corrupt Unicode (U+FFFD replacement character).`);
-            if (mojibake > 0) warnings.push(`${mojibake.toLocaleString()} values look like mojibake (mis-decoded UTF-8, e.g. "Ã¢"). Review after import.`);
-            if (html > 0) warnings.push(`${html.toLocaleString()} values contain HTML tags (e.g. <font>, <style>). They will be imported as-is.`);
-            if (seqDupes.size > 0) warnings.push(`${seqDupes.size.toLocaleString()} duplicate (parent, sequence) pairs inside the import set — auto-sequencing is recommended (leave Sequence unmapped).`);
-            if (orphanCodes.size > 0) warnings.push(`${orphanCodes.size.toLocaleString()} item category codes have no match in the selected category import — those rows will be skipped.`);
-
-            state.validation = { errors, warnings, done: true, running: false };
+            state.scan = { corrupt, html, orphanCodes, done: true };
+            state.step = 3;
         } catch (err) {
-            state.validation = { errors: ['Validation failed: ' + err.message], warnings: [], done: true, running: false };
+            error.value = 'Scan failed: ' + err.message;
+        } finally {
+            state.scanning = false;
         }
     };
 
     // ============================================================
-    // Registry (Turso tables)
+    // Registry (Turso tables) — same schema as before
     // ============================================================
     const ensureRegistry = async () => {
         await dbExecute(`CREATE TABLE IF NOT EXISTS divine_pearl_imports (
@@ -477,30 +388,13 @@ export function createDivinePearl(deps) {
 
     const fetchHistory = async () => {
         try {
-            const res = await dbExecute('SELECT * FROM divine_pearl_imports ORDER BY id DESC LIMIT 50');
+            const res = await dbExecute("SELECT * FROM divine_pearl_imports ORDER BY id DESC LIMIT 50");
             state.history = res.rows;
-            state.codeMapBatches = res.rows.filter(r => r.target_table === 'categories' && r.status === 'completed');
         } catch { state.history = []; }
     };
 
-    const loadCodeMap = async (batchId) => {
-        const map = new Map();
-        let offset = 0;
-        const page = 5000;
-        for (;;) {
-            const res = await dbExecute({
-                sql: 'SELECT source_code, new_id FROM divine_pearl_code_map WHERE batch_id = ? LIMIT ? OFFSET ?',
-                args: [batchId, page, offset]
-            });
-            for (const r of res.rows) map.set(String(r.source_code), r.new_id);
-            if (res.rows.length < page) break;
-            offset += page;
-        }
-        return map;
-    };
-
     // ============================================================
-    // Backup snapshot (download local sqlite of target table)
+    // Backup snapshot
     // ============================================================
     const snapshotTable = async (tableName, batchId) => {
         const res = await dbExecute(`SELECT * FROM ${tableName}`);
@@ -522,103 +416,53 @@ export function createDivinePearl(deps) {
     };
 
     // ============================================================
+    // New-column support ("import as new column")
+    // ============================================================
+    const existingColumns = async (table) => {
+        try {
+            const res = await dbExecute(`SELECT * FROM ${table} LIMIT 1`);
+            return (res.columns || []).map(c => String(c).toLowerCase());
+        } catch { return []; }
+    };
+
+    const ensureExtraColumns = async () => {
+        // Returns map: key -> new column name actually present on the target table
+        const present = { categories: await existingColumns('categories'), item_translations: await existingColumns('item_translations') };
+        const map = {};
+        for (const e of addedCols.value) {
+            const target = e.table === state.categoryTable ? 'categories' : 'item_translations';
+            const newCol = sanitizeCol(e.col);
+            if (!present[target].includes(newCol.toLowerCase())) {
+                await dbExecute(`ALTER TABLE ${target} ADD COLUMN ${newCol} TEXT`);
+            }
+            map[e.key] = { target, newCol, sourceCol: e.col };
+        }
+        return map;
+    };
+
+    // ============================================================
     // Import engine
     // ============================================================
-    const newBatchId = () => `dp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const newBatchId = (tag) => `dp_${Date.now()}_${tag}_${Math.random().toString(36).slice(2, 6)}`;
 
     const getMaxId = async (table) => {
         const res = await dbExecute(`SELECT MAX(id) AS m FROM ${table}`);
         return (res.rows[0] && res.rows[0].m) || 0;
     };
 
-    const topoSortCategories = (rows) => {
-        const byCode = new Map(rows.filter(r => r.code != null).map(r => [String(r.code), r]));
-        const placed = new Set();
-        const sorted = [];
-        const isRoot = (r) => r.parent_code == null || r.parent_code === '' || !byCode.has(String(r.parent_code));
-        let queue = rows.filter(isRoot);
-        let guard = 0;
-        while (queue.length && guard++ < 100) {
-            const next = [];
-            for (const r of queue) {
-                if (placed.has(r)) continue;
-                placed.add(r);
-                sorted.push(r);
-            }
-            for (const r of rows) {
-                if (!placed.has(r) && r.parent_code != null && placed.has(byCode.get(String(r.parent_code)))) next.push(r);
-            }
-            queue = next;
-        }
-        // Cycle leftovers → append as roots (validation already warned about dupes/orphans)
-        for (const r of rows) if (!placed.has(r)) sorted.push(r);
-        return sorted;
-    };
-
-    const runImport = async () => {
-        if (!canImport.value) return;
-        state.importing = true;
-        state.lastResult = null;
-        state.progress = { message: 'Preparing…', percent: 0 };
-        const batchId = newBatchId();
-        const targetTable = state.targetKind === 'categories' ? 'categories' : 'item_translations';
-        let insertedIds = [];
-        let codeMapEntries = [];
-        let skipped = 0;
-
-        try {
-            await ensureRegistry();
-
-            // 1. Backup snapshot
-            state.progress = { message: `Creating backup snapshot of ${targetTable}…`, percent: 2 };
-            const backedUp = await snapshotTable(targetTable, batchId);
-
-            // 2. Transform all rows
-            let rows = srcRows.map(transformRow);
-
-            if (state.targetKind === 'categories') {
-                insertedIds = await importCategories(rows, batchId, codeMapEntries);
-            } else {
-                const res = await importItems(rows, batchId);
-                insertedIds = res.ids;
-                skipped = res.skipped;
-            }
-
-            // 3. Registry entry
-            await dbExecute({
-                sql: `INSERT INTO divine_pearl_imports
-                      (batch_id, source_file, source_table, target_table, target_language, mode, parent_batch_id, mapping_json, row_count, backed_up_rows, status, created_by)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?)`,
-                args: [
-                    batchId, state.file.name, state.selectedTable, targetTable,
-                    state.targetLanguage || null, state.mode,
-                    state.targetKind === 'items' ? (state.codeMapBatch || null) : null,
-                    JSON.stringify(state.mapping), insertedIds.length, backedUp,
-                    currentUser.value?.email || 'unknown'
-                ]
-            });
-
-            state.lastResult = { ok: true, batchId, inserted: insertedIds.length, skipped, backedUp };
-            await fetchHistory();
-        } catch (err) {
-            // Best-effort: mark batch failed + rollback anything already inserted
-            try {
-                if (insertedIds.length > 0) {
-                    await deleteInChunks(targetTable, insertedIds);
-                }
-                await dbExecute({
-                    sql: `INSERT OR IGNORE INTO divine_pearl_imports
-                          (batch_id, source_file, source_table, target_table, mode, mapping_json, row_count, status, created_by)
-                          VALUES (?, ?, ?, ?, ?, ?, 0, 'failed', ?)`,
-                    args: [batchId, state.file.name, state.selectedTable, targetTable, state.mode, JSON.stringify(state.mapping), currentUser.value?.email || 'unknown']
-                });
-            } catch { /* registry write failed — surface original error */ }
-            error.value = 'Divine Pearl import failed (changes reverted): ' + err.message;
-            state.lastResult = { ok: false, batchId, message: err.message };
-        } finally {
-            state.importing = false;
-            state.progress = { message: '', percent: 0 };
-        }
+    const recordBatch = async (batchId, targetTable, lang, mode, rowCount, backedUp, parentBatch, extra) => {
+        await dbExecute({
+            sql: `INSERT INTO divine_pearl_imports
+                  (batch_id, source_file, source_table, target_table, target_language, mode, parent_batch_id, mapping_json, row_count, backed_up_rows, status, created_by)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?)`,
+            args: [
+                batchId, state.file.name,
+                targetTable === 'categories' ? state.categoryTable : state.itemTable,
+                targetTable, lang, mode, parentBatch || null,
+                JSON.stringify(extra || {}), rowCount, backedUp,
+                currentUser.value?.email || 'unknown'
+            ]
+        });
     };
 
     const recordInserted = async (batchId, targetTable, ids) => {
@@ -626,16 +470,45 @@ export function createDivinePearl(deps) {
             sql: 'INSERT INTO divine_pearl_import_rows (batch_id, target_table, inserted_id) VALUES (?, ?, ?)',
             args: [batchId, targetTable, id]
         }));
-        for (let i = 0; i < stmts.length; i += 500) {
-            await dbBatch(stmts.slice(i, i + 500));
-        }
+        for (let i = 0; i < stmts.length; i += 500) await dbBatch(stmts.slice(i, i + 500));
     };
 
-    const importCategories = async (rows, batchId, codeMapEntries) => {
-        const lang = state.targetLanguage;
+    const topoSortCategories = (rows) => {
+        const byCode = new Map(rows.filter(r => clean(r.code) != null).map(r => [String(clean(r.code)), r]));
+        const placed = new Set();
+        const sorted = [];
+        const isRoot = (r) => {
+            const pc = clean(r.parentCode ?? r.parent_code);
+            return pc == null || !byCode.has(String(pc));
+        };
+        let queue = rows.filter(isRoot);
+        let guard = 0;
+        while (queue.length && guard++ < 200) {
+            const next = [];
+            for (const r of queue) {
+                if (placed.has(r)) continue;
+                placed.add(r);
+                sorted.push(r);
+            }
+            for (const r of rows) {
+                if (placed.has(r)) continue;
+                const pc = String(clean(r.parentCode ?? r.parent_code));
+                if (byCode.has(pc) && placed.has(byCode.get(pc))) next.push(r);
+            }
+            queue = next;
+        }
+        for (const r of rows) if (!placed.has(r)) sorted.push(r);
+        return sorted;
+    };
+
+    // --- Import categories for one language found in the file.
+    // --- Returns { insertedIds, records } where records feed clone jobs.
+    const importFoundCategories = async (lang, extraColMap, setProgress) => {
+        const batchId = newBatchId(`${lang}_cats`);
+        const backedUp = await snapshotTable('categories', batchId);
         const baseId = await getMaxId('categories');
 
-        // Find existing language root (seamless: hang under it if present)
+        // Hang under the language's existing root if there is one
         let rootParentId = null;
         const rootRes = await dbExecute({
             sql: 'SELECT id FROM categories WHERE language_code = ? AND parent_id IS NULL ORDER BY id LIMIT 1',
@@ -644,7 +517,6 @@ export function createDivinePearl(deps) {
         if (rootRes.rows.length > 0) {
             rootParentId = rootRes.rows[0].id;
         } else {
-            // Create a root for the language
             const langRow = (languages.value || []).find(l => l.code === lang);
             const rootId = baseId + 1;
             await dbExecute({
@@ -653,131 +525,300 @@ export function createDivinePearl(deps) {
                 args: [rootId, langRow ? langRow.name : lang, `Divine Pearl (${lang})`, lang]
             });
             rootParentId = rootId;
-            codeMapEntries.push({ code: '__root__', newId: rootId });
         }
 
-        const sorted = topoSortCategories(rows);
+        const sorted = topoSortCategories(catRows);
         const codeToNewId = new Map();
         const insertedIds = [];
-        let nextId = baseId + (rootParentId > baseId ? 2 : 1);
+        const records = [];
+        let nextId = (await getMaxId('categories')) + 1;
         const seqCounter = new Map();
-        const referencedCodes = new Set(rows.filter(r => r.parent_code != null && r.parent_code !== '').map(r => String(r.parent_code)));
+        const referencedCodes = new Set(
+            catRows.map(r => clean(r.parentCode ?? r.parent_code)).filter(Boolean).map(String));
+
+        const catExtras = Object.values(extraColMap).filter(e => e.target === 'categories');
+        const extraSelect = catExtras.map(e => e.newCol).join(catExtras.length ? ', ' : '');
+        const extraPlaceholders = catExtras.map(() => '?').join(catExtras.length ? ', ' : '');
 
         const stmts = [];
         for (const row of sorted) {
             const id = nextId++;
-            let parentId = null;
-            if (row.parent_code != null && row.parent_code !== '' && codeToNewId.has(String(row.parent_code))) {
-                parentId = codeToNewId.get(String(row.parent_code));
-            } else if (row.parent_id != null) {
-                parentId = row.parent_id;
-            } else {
-                parentId = rootParentId;
-            }
-            const parentKey = parentId ?? 'root';
-            const seq = row.sequence != null ? row.sequence : ((seqCounter.get(parentKey) || 0) + 1);
+            const pc = clean(row.parentCode ?? row.parent_code);
+            let parentId = (pc != null && codeToNewId.has(String(pc))) ? codeToNewId.get(String(pc)) : rootParentId;
+            const parentKey = parentId;
+            const seq = (seqCounter.get(parentKey) || 0) + 1;
             seqCounter.set(parentKey, seq);
-            const isLastLevel = row.is_last_level != null ? row.is_last_level : (referencedCodes.has(String(row.code)) ? 0 : 1);
+            const code = clean(row.code);
+            const englishName = clean(row.name) || code || `Category ${id}`;
+            const langName = clean(row[`${lang}_name`]) || englishName; // categories always need a display name
+            const isTrans = (clean(row[`${lang}_isTrans`]) ?? clean(row.isTrans)) ? 1 : 0;
+            const isLastLevel = code != null && referencedCodes.has(String(code)) ? 0 : 1;
 
+            const extraVals = catExtras.map(e => clean(row[e.sourceCol]));
             stmts.push({
-                sql: `INSERT INTO categories (id, parent_id, sequence, lang_name, english_name, audio_url, video_url, local_audio_url, local_video_url, is_trans, is_last_level, language_code)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                args: [
-                    id, parentId, seq,
-                    row.lang_name ?? row.english_name, row.english_name,
-                    row.audio_url, row.video_url, row.local_audio_url, row.local_video_url,
-                    row.is_trans ?? 0, isLastLevel, lang
-                ]
+                sql: `INSERT INTO categories (id, parent_id, sequence, lang_name, english_name, audio_url, local_audio_url, is_trans, is_last_level, language_code${catExtras.length ? ', ' + extraSelect : ''})
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?${catExtras.length ? ', ' + extraPlaceholders : ''})`,
+                args: [id, parentId, seq, langName, englishName,
+                    clean(row.onlineMp3), clean(row.localMp3),
+                    isTrans, isLastLevel, lang, ...extraVals]
             });
             insertedIds.push(id);
-            if (row.code != null) {
-                codeToNewId.set(String(row.code), id);
-                codeMapEntries.push({ code: String(row.code), newId: id });
-            }
+            if (code != null) codeToNewId.set(String(code), id);
+            records.push({ code, parentCode: pc != null ? String(pc) : null, newId: id, parentId, sequence: seq, englishName, langName, isTrans, isLastLevel,
+                audioUrl: clean(row.onlineMp3), localAudioUrl: clean(row.localMp3),
+                extras: Object.fromEntries(catExtras.map(e => [e.newCol, clean(row[e.sourceCol])])) });
         }
 
-        // Chunked insert with progress
         const total = stmts.length;
         for (let i = 0; i < total; i += CHUNK_SIZE) {
             await dbBatch(stmts.slice(i, i + CHUNK_SIZE));
-            state.progress = {
-                message: `Importing categories… ${Math.min(i + CHUNK_SIZE, total).toLocaleString()} / ${total.toLocaleString()}`,
-                percent: 5 + Math.round(((i + CHUNK_SIZE) / total) * 80)
-            };
+            setProgress(`Adding ${lang} categories… ${Math.min(i + CHUNK_SIZE, total).toLocaleString()} of ${total.toLocaleString()}`,
+                Math.round(((i + CHUNK_SIZE) / total) * 100));
         }
 
-        // Persist code map + inserted ids
-        const mapStmts = codeMapEntries.map(e => ({
+        // Persist code map + registry
+        const mapStmts = [...codeToNewId.entries()].map(([code, id]) => ({
             sql: 'INSERT INTO divine_pearl_code_map (batch_id, source_code, new_id) VALUES (?, ?, ?)',
-            args: [batchId, e.code, e.newId]
+            args: [batchId, code, id]
         }));
-        for (let i = 0; i < mapStmts.length; i += 500) {
-            await dbBatch(mapStmts.slice(i, i + 500));
-        }
+        for (let i = 0; i < mapStmts.length; i += 500) await dbBatch(mapStmts.slice(i, i + 500));
         await recordInserted(batchId, 'categories', insertedIds);
-        state.progress = { message: 'Finalizing…', percent: 95 };
-        return insertedIds;
+        await recordBatch(batchId, 'categories', lang, 'from-file', insertedIds.length, backedUp, null,
+            { extraColumns: catExtras.map(e => e.newCol) });
+        return { batchId, insertedIds, records, codeToNewId };
     };
 
-    const importItems = async (rows, batchId) => {
+    // --- Import items for one language found in the file.
+    const importFoundItems = async (lang, catResult, extraColMap, setProgress) => {
+        const batchId = newBatchId(`${lang}_items`);
+        const backedUp = await snapshotTable('item_translations', batchId);
+        const fillGaps = state.plan[lang].fillGaps;
         const baseId = await getMaxId('item_translations');
-        let codeMap = null;
-        if (state.mode === 'tree' && state.codeMapBatch) {
-            codeMap = await loadCodeMap(state.codeMapBatch);
-        }
-        const langRow = (languages.value || []).find(l => l.code === state.targetLanguage);
-        const defaultTitle = langRow ? langRow.name : (state.targetLanguage || '');
+        const langRow = (languages.value || []).find(l => l.code === lang);
+        const langTitle = langRow ? langRow.name : lang;
+
+        const itemExtras = Object.values(extraColMap).filter(e => e.target === 'item_translations');
+        const extraSelect = itemExtras.map(e => e.newCol).join(itemExtras.length ? ', ' : '');
+        const extraPlaceholders = itemExtras.map(() => '?').join(itemExtras.length ? ', ' : '');
 
         const insertedIds = [];
-        const skipped = { count: 0 };
+        const records = [];
         const seqCounter = new Map();
         let nextId = baseId;
+        let skipped = 0;
         const stmts = [];
 
-        for (const row of rows) {
-            let categoryId = null;
-            if (state.mode === 'attach') {
-                categoryId = state.attachParentId;
-            } else if (row.category_id != null) {
-                categoryId = row.category_id;
-            } else if (row.category_code != null && codeMap) {
-                categoryId = codeMap.get(String(row.category_code)) ?? null;
-            }
-            if (categoryId == null) { skipped.count++; continue; }
+        for (const row of itemRows) {
+            const cc = clean(row.categoryCode ?? row.category_code);
+            const categoryId = cc != null ? (catResult.codeToNewId.get(String(cc)) ?? null) : null;
+            if (categoryId == null) { skipped++; continue; }
+
+            const langTr = clean(row[`${lang}_translation`]);
+            const baseTr = clean(row.translation);
+            const translation = langTr || (fillGaps ? baseTr : null);
+            if (!fillGaps && !langTr) { skipped++; continue; } // only import items that have this language's text
 
             nextId++;
-            const parentKey = categoryId;
-            const seq = row.sequence != null ? row.sequence : ((seqCounter.get(parentKey) || 0) + 1);
-            seqCounter.set(parentKey, seq);
+            const seq = (seqCounter.get(categoryId) || 0) + 1;
+            seqCounter.set(categoryId, seq);
+            const arabic = clean(row.arabic);
+            const translit = clean(row[`${lang}_transliteration`]) || clean(row.transliteration);
+            const isVisible = (clean(row.isVisible) ?? 1) ? 1 : 0;
+            const extraVals = itemExtras.map(e => clean(row[e.sourceCol]));
 
             stmts.push({
-                sql: `INSERT INTO item_translations (id, category_id, sequence, language_title, arabic, translation, transliteration, is_visible, english)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                args: [
-                    nextId, categoryId, seq,
-                    row.language_title ?? defaultTitle,
-                    row.arabic, row.translation, row.transliteration,
-                    row.is_visible ?? 1, row.english
-                ]
+                sql: `INSERT INTO item_translations (id, category_id, sequence, language_title, arabic, translation, transliteration, is_visible, english${itemExtras.length ? ', ' + extraSelect : ''})
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?${itemExtras.length ? ', ' + extraPlaceholders : ''})`,
+                args: [nextId, categoryId, seq, langTitle, arabic, translation, translit, isVisible, baseTr, ...extraVals]
             });
             insertedIds.push(nextId);
+            records.push({ categoryCode: cc, sequence: seq, arabic, translation, translit, isVisible, english: baseTr,
+                extras: Object.fromEntries(itemExtras.map(e => [e.newCol, clean(row[e.sourceCol])])) });
         }
 
         const total = stmts.length;
         for (let i = 0; i < total; i += CHUNK_SIZE) {
             await dbBatch(stmts.slice(i, i + CHUNK_SIZE));
-            state.progress = {
-                message: `Importing items… ${Math.min(i + CHUNK_SIZE, total).toLocaleString()} / ${total.toLocaleString()}`,
-                percent: 5 + Math.round(((i + CHUNK_SIZE) / Math.max(total, 1)) * 85)
-            };
+            setProgress(`Adding ${lang} items… ${Math.min(i + CHUNK_SIZE, total).toLocaleString()} of ${total.toLocaleString()}`,
+                Math.round(((i + CHUNK_SIZE) / Math.max(total, 1)) * 100));
         }
         await recordInserted(batchId, 'item_translations', insertedIds);
-        state.progress = { message: 'Finalizing…', percent: 95 };
-        return { ids: insertedIds, skipped: skipped.count };
+        await recordBatch(batchId, 'item_translations', lang, 'from-file', insertedIds.length, backedUp, catResult.batchId,
+            { skipped, extraColumns: itemExtras.map(e => e.newCol) });
+        return { batchId, insertedIds, records, skipped };
+    };
+
+    // --- Clone a structure for a language NOT in the file (copy / empty).
+    const importClonedLang = async (lang, mode, template, setProgress) => {
+        // mode: 'copy' (English placeholders) | 'empty' (blank text)
+        const langRow = (languages.value || []).find(l => l.code === lang);
+        const langTitle = langRow ? langRow.name : lang;
+
+        // Categories
+        const catBatch = newBatchId(`${lang}_cats_${mode}`);
+        const catBackedUp = await snapshotTable('categories', catBatch);
+        let nextCatId = (await getMaxId('categories')) + 1;
+
+        let rootParentId = null;
+        const rootRes = await dbExecute({
+            sql: 'SELECT id FROM categories WHERE language_code = ? AND parent_id IS NULL ORDER BY id LIMIT 1',
+            args: [lang]
+        });
+        if (rootRes.rows.length > 0) {
+            rootParentId = rootRes.rows[0].id;
+        } else {
+            const rootId = nextCatId++;
+            await dbExecute({
+                sql: `INSERT INTO categories (id, parent_id, sequence, lang_name, english_name, is_trans, is_last_level, language_code)
+                      VALUES (?, NULL, 1, ?, ?, 0, 0, ?)`,
+                args: [rootId, langTitle, `Divine Pearl (${lang})`, lang]
+            });
+            rootParentId = rootId;
+        }
+
+        const tmplCodeToCloneId = new Map(); // template code -> clone category id
+        const catInserted = [];
+        const catStmts = [];
+        // template.records are already in topological order
+        for (const rec of template.catRecords) {
+            const id = nextCatId++;
+            const parentId = (rec.parentCode != null && tmplCodeToCloneId.has(rec.parentCode))
+                ? tmplCodeToCloneId.get(rec.parentCode)
+                : rootParentId;
+            const langName = mode === 'copy' ? rec.englishName : null;
+            const extraCols = Object.keys(rec.extras || {});
+            catStmts.push({
+                sql: `INSERT INTO categories (id, parent_id, sequence, lang_name, english_name, audio_url, local_audio_url, is_trans, is_last_level, language_code${extraCols.length ? ', ' + extraCols.join(', ') : ''})
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?${extraCols.length ? ', ' + extraCols.map(() => '?').join(', ') : ''})`,
+                args: [id, parentId, rec.sequence, langName, rec.englishName,
+                    rec.audioUrl, rec.localAudioUrl, rec.isTrans, rec.isLastLevel, lang,
+                    ...extraCols.map(c => (rec.extras || {})[c] ?? null)]
+            });
+            catInserted.push(id);
+            if (rec.code != null) tmplCodeToCloneId.set(String(rec.code), id);
+        }
+        for (let i = 0; i < catStmts.length; i += CHUNK_SIZE) {
+            await dbBatch(catStmts.slice(i, i + CHUNK_SIZE));
+            setProgress(`Building ${lang} category structure… ${Math.min(i + CHUNK_SIZE, catStmts.length).toLocaleString()} of ${catStmts.length.toLocaleString()}`,
+                Math.round(((i + CHUNK_SIZE) / Math.max(catStmts.length, 1)) * 50));
+        }
+        await recordInserted(catBatch, 'categories', catInserted);
+        await recordBatch(catBatch, 'categories', lang, mode, catInserted.length, catBackedUp, null, { template: template.lang });
+
+        // Items
+        const itemBatch = newBatchId(`${lang}_items_${mode}`);
+        const itemBackedUp = await snapshotTable('item_translations', itemBatch);
+        let nextItemId = (await getMaxId('item_translations')) + 1;
+        const itemInserted = [];
+        const itemStmts = [];
+        for (const rec of template.itemRecords) {
+            const categoryId = tmplCodeToCloneId.get(String(rec.categoryCode));
+            if (categoryId == null) continue;
+            const id = nextItemId++;
+            const translation = mode === 'copy' ? (rec.english || rec.translation) : null;
+            const extraCols = Object.keys(rec.extras || {});
+            itemStmts.push({
+                sql: `INSERT INTO item_translations (id, category_id, sequence, language_title, arabic, translation, transliteration, is_visible, english${extraCols.length ? ', ' + extraCols.join(', ') : ''})
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?${extraCols.length ? ', ' + extraCols.map(() => '?').join(', ') : ''})`,
+                args: [id, categoryId, rec.sequence, langTitle, rec.arabic, translation,
+                    mode === 'copy' ? rec.translit : null, rec.isVisible ?? 1, rec.english,
+                    ...extraCols.map(c => (rec.extras || {})[c] ?? null)]
+            });
+            itemInserted.push(id);
+        }
+        for (let i = 0; i < itemStmts.length; i += CHUNK_SIZE) {
+            await dbBatch(itemStmts.slice(i, i + CHUNK_SIZE));
+            setProgress(`Building ${lang} item structure… ${Math.min(i + CHUNK_SIZE, itemStmts.length).toLocaleString()} of ${itemStmts.length.toLocaleString()}`,
+                50 + Math.round(((i + CHUNK_SIZE) / Math.max(itemStmts.length, 1)) * 50));
+        }
+        await recordInserted(itemBatch, 'item_translations', itemInserted);
+        await recordBatch(itemBatch, 'item_translations', lang, mode, itemInserted.length, itemBackedUp, catBatch, { template: template.lang });
+
+        return { cats: catInserted.length, items: itemInserted.length };
+    };
+
+    // --- Orchestrator: one click imports every selected language.
+    const runImport = async () => {
+        if (state.importing) return;
+        if (selectedFound.value.length === 0 && selectedMissing.value.length === 0) {
+            error.value = 'Divine Pearl: select at least one language to import.';
+            return;
+        }
+        if (selectedMissing.value.length > 0 && !templateLang.value) {
+            error.value = 'Divine Pearl: copying/creating structure needs at least one language imported from the file (English is preferred).';
+            return;
+        }
+        state.importing = true;
+        state.lastResult = null;
+        const results = [];
+        try {
+            await ensureRegistry();
+            const extraColMap = await ensureExtraColumns();
+
+            // Jobs: file languages first (English first so it can serve as template)
+            const ordered = [...selectedFound.value].sort((a, b) => (a.code === 'en' ? -1 : b.code === 'en' ? 1 : 0));
+            let template = null;
+            const totalJobs = ordered.length + selectedMissing.value.length;
+            let jobNo = 0;
+
+            for (const l of ordered) {
+                jobNo++;
+                const base = Math.round(((jobNo - 1) / totalJobs) * 100);
+                const span = Math.round(100 / totalJobs);
+                const setProgress = (msg, pct) => {
+                    state.progress = { message: msg, percent: Math.min(99, base + Math.round((pct / 100) * span)) };
+                };
+                const catResult = await importFoundCategories(l.code, extraColMap, setProgress);
+                const itemResult = await importFoundItems(l.code, catResult, extraColMap, setProgress);
+                results.push({ lang: l.name, code: l.code, cats: catResult.insertedIds.length, items: itemResult.insertedIds.length, skipped: itemResult.skipped });
+                if (l.code === templateLang.value) {
+                    template = {
+                        lang: l.code,
+                        rootParentId: catResult.records.length ? catResult.records[0].parentId : null,
+                        catRecords: catResult.records,
+                        itemRecords: itemResult.records,
+                    };
+                }
+            }
+
+            // Clone jobs for languages missing from the file
+            if (selectedMissing.value.length > 0 && !template) {
+                // Template language was not imported in this run — import it now as structure source
+                const tLang = templateLang.value || 'en';
+                const setProgress = (msg, pct) => { state.progress = { message: msg, percent: Math.min(99, pct) }; };
+                const catResult = await importFoundCategories(tLang, extraColMap, setProgress);
+                const itemResult = await importFoundItems(tLang, catResult, extraColMap, setProgress);
+                results.push({ lang: tLang.toUpperCase(), code: tLang, cats: catResult.insertedIds.length, items: itemResult.insertedIds.length, skipped: itemResult.skipped, auto: true });
+                template = { lang: tLang, rootParentId: null, catRecords: catResult.records, itemRecords: itemResult.records };
+            }
+            for (const l of selectedMissing.value) {
+                jobNo++;
+                const mode = state.plan[l.code].missing; // 'copy' | 'empty'
+                const base = Math.round(((jobNo - 1) / totalJobs) * 100);
+                const span = Math.round(100 / totalJobs);
+                const setProgress = (msg, pct) => {
+                    state.progress = { message: msg, percent: Math.min(99, base + Math.round((pct / 100) * span)) };
+                };
+                const res = await importClonedLang(l.code, mode, template, setProgress);
+                results.push({ lang: l.name, code: l.code, cats: res.cats, items: res.items, mode });
+            }
+
+            state.lastResult = { ok: true, results };
+            await fetchHistory();
+            if (typeof fetchAllCategories === 'function') await fetchAllCategories();
+        } catch (err) {
+            error.value = 'Divine Pearl import stopped: ' + err.message +
+                ' — rows already written in the current batch were kept; use Undo in History below if needed.';
+            state.lastResult = { ok: false, message: err.message, results };
+            try { await fetchHistory(); } catch { /* ignore */ }
+        } finally {
+            state.importing = false;
+            state.progress = { message: '', percent: 0 };
+        }
     };
 
     // ============================================================
-    // Rollback
+    // Rollback (Undo)
     // ============================================================
     const deleteInChunks = async (table, ids) => {
         for (let i = 0; i < ids.length; i += 500) {
@@ -790,11 +831,11 @@ export function createDivinePearl(deps) {
     };
 
     const rollbackBatch = async (batch) => {
-        if (!confirm(`Rollback import ${batch.batch_id}?\nThis deletes the ${batch.row_count} imported rows from ${batch.target_table}.`)) return;
+        const label = `${batch.target_language || ''} ${batch.target_table}`.trim();
+        if (!confirm(`Undo this import?\n\n${label} — ${batch.row_count} rows will be deleted.\n(If this is a category import, its item import is undone too.)`)) return;
         state.rollingBack = batch.batch_id;
         try {
             await ensureRegistry();
-            // Cascade: rolling back a categories batch also rolls back item batches that used its code map
             const targets = [batch];
             if (batch.target_table === 'categories') {
                 const depRes = await dbExecute({
@@ -817,21 +858,20 @@ export function createDivinePearl(deps) {
             await fetchHistory();
             if (typeof fetchAllCategories === 'function') await fetchAllCategories();
         } catch (err) {
-            error.value = 'Rollback failed: ' + err.message;
+            error.value = 'Undo failed: ' + err.message;
         } finally {
             state.rollingBack = null;
         }
     };
 
     // ============================================================
-    // Entry point (called from syncRoute)
+    // Entry + reset
     // ============================================================
     const onEnter = async () => {
         try {
             await ensureRegistry();
             await fetchHistory();
             if (typeof fetchLanguages === 'function') await fetchLanguages();
-            if (typeof fetchAllCategories === 'function') await fetchAllCategories();
         } catch (err) {
             error.value = 'Divine Pearl init failed: ' + err.message;
         }
@@ -840,20 +880,18 @@ export function createDivinePearl(deps) {
     const reset = () => {
         if (srcDb) { try { srcDb.close(); } catch { /* ignore */ } }
         srcDb = null;
-        srcRows = [];
+        catRows = [];
+        itemRows = [];
         Object.assign(state, {
             step: 1, file: { name: null, size: null }, encrypted: false, password: '',
-            tables: [], selectedTable: null, mapping: {}, previewRows: [],
-            validation: { errors: [], warnings: [], done: false, running: false },
-            lastResult: null, codeMapBatch: null, attachParentId: null,
+            categoryTable: null, itemTable: null, foundLangs: [], missingLangs: [],
+            extraCols: [], plan: {}, scan: null, lastResult: null,
         });
     };
 
     return reactive({
-        state, targetDefs, ignoredColumns, canImport, mappedSourceCols,
-        onFilePicked, loadFile, selectTable, autoMap, setTargetLanguage, setTargetKind,
-        targetKeyForSource, mapColumn,
-        buildPreview, runValidation, runImport, rollbackBatch, onEnter, reset,
-        truncate,
+        state, selectedFound, selectedMissing, planSummary, addedCols, templateLang,
+        onFilePicked, loadFile, toggleLang, toggleFillGaps, setMissingOption, setExtraAction,
+        runScan, runImport, rollbackBatch, onEnter, reset, truncate,
     });
 }
