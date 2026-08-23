@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@libsql/client/web';
+import { createDivinePearl } from './divine-pearl.js';
 
 const { createApp, ref, reactive, onMounted, computed, watch } = Vue;
 
@@ -334,6 +335,8 @@ const app = createApp({
                 await fetchAvailableTables();
                 await fetchCurrentVersion();
                 await fetchReleases();
+            } else if (view === "divine-pearl") {
+                await pearl.onEnter();
             }
         };
 
@@ -1023,6 +1026,13 @@ const app = createApp({
             if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
             return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
         };
+
+        // --- Divine Pearl (external SQLite import engine) ---
+        const pearl = createDivinePearl({
+            dbExecute, dbBatch, initSqlWasm, downloadFile,
+            error, isLoading, currentUser,
+            languages, fetchLanguages, allCategories, fetchAllCategories
+        });
 
         // Export a single language database
         const exportSingleLanguageDb = async (langCode, langName) => {
@@ -1888,7 +1898,9 @@ const app = createApp({
             importFromCsv, addTranslationRow, removeTranslationRow, toggleEditTranslation, copySql, sortTranslations, saveTranslations, saveCategoryMeta,
 
             availableTables, githubToken, dbSharingSettings, dbSharingPresets, latestPublishedDb, publishedReleases, currentDbVersion,
-            triggerPublishWorkflow, savePreset, loadPreset, deletePreset, copyToClipboard, updateHash
+            triggerPublishWorkflow, savePreset, loadPreset, deletePreset, copyToClipboard, updateHash,
+
+            pearl
         };
     }
 });
