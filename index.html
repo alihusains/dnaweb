@@ -12,7 +12,10 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
     <!-- Custom Styles -->
     <link rel="stylesheet" href="styles.css">
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%234f46e5'/%3E%3Cpath d='M6 8v8c0 1.66 2.69 3 6 3s6-1.34 6-3V8M6 8c0 1.66 2.69 3 6 3s6-1.34 6-3M6 8c0-1.66 2.69-3 6-3s6 1.34 6 3' stroke='white' stroke-width='1.6' fill='none'/%3E%3C/svg%3E">
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans min-h-screen">
     <div id="app" v-cloak>
@@ -20,9 +23,11 @@
         <header class="bg-indigo-600 text-white shadow-md sticky top-0 z-50">
             <div :class="['mx-auto px-4 sm:px-6 lg:px-8 py-4 flex justify-between items-center', showTranslationsFor ? 'max-w-full' : 'max-w-7xl']">
                 <div class="flex items-center gap-6">
-                    <h1 class="text-xl font-bold flex items-center gap-2">
-                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"></path></svg>
-                        ShiaEssentials CMS
+                    <h1 class="text-xl font-bold flex items-center gap-3">
+                        <span class="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/10 ring-1 ring-white/20 shadow-inner">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"></path></svg>
+                        </span>
+                        <span class="leading-tight">ShiaEssentials <span class="block text-[10px] font-semibold uppercase tracking-[0.22em] text-white/50">Content Studio</span></span>
                     </h1>
 
                     <!-- Branch Selector -->
@@ -61,8 +66,8 @@
                 </div>
 
                 <div class="flex items-center gap-4">
-                    <div v-if="isLoggedIn" class="hidden sm:flex items-center gap-2 px-3 py-1 bg-indigo-700 rounded-full text-xs">
-                        <span class="w-2 h-2 bg-green-400 rounded-full"></span>
+                    <div v-if="isLoggedIn" class="hidden sm:flex items-center gap-2 px-3 py-1.5 bg-white/10 ring-1 ring-white/15 rounded-full text-xs font-medium">
+                        <span class="w-2 h-2 bg-emerald-400 rounded-full shadow-[0_0_8px_rgba(52,211,153,0.9)]"></span>
                         {{ currentUser?.email }}
                     </div>
 
@@ -71,7 +76,7 @@
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
                             Backup
                         </button>
-                        <button v-if="isLoggedIn" @click="logout" class="bg-indigo-700 hover:bg-indigo-800 px-4 py-2 rounded shadow transition text-sm">Logout</button>
+                        <button v-if="isLoggedIn" @click="logout" class="bg-white/10 hover:bg-white/20 ring-1 ring-white/15 px-4 py-1.5 rounded-full transition text-sm font-semibold">Logout</button>
                         <button @click="disconnectDb" class="text-indigo-200 hover:text-white text-xs underline">Disconnect DB</button>
                     </div>
                 </div>
@@ -777,14 +782,20 @@
                 </div>
                 <!-- DIVINE PEARL VIEW -->
                 <div v-if="currentView === 'divine-pearl' && currentUser?.role === 'admin'" class="space-y-6">
-                    <div class="flex justify-between items-center mb-6">
-                        <div>
-                            <h2 class="text-2xl font-bold text-gray-800">Divine Pearl Importer</h2>
-                            <p class="text-sm text-gray-500 mt-1">Bring content from the Divine Pearls app into your CMS — every language gets the same structure.</p>
-                        </div>
-                        <div class="flex items-center gap-2 text-sm text-gray-500">
-                            <span class="flex h-2 w-2 rounded-full bg-indigo-500"></span>
-                            Step {{ pearl.state.step }} of 3
+                    <div class="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#151329] via-[#1e1b3a] to-[#312e63] text-white p-6 sm:p-8 shadow-xl">
+                        <div class="absolute -right-16 -top-20 w-64 h-64 rounded-full bg-indigo-500/20 blur-3xl pointer-events-none"></div>
+                        <div class="absolute right-24 bottom-0 w-40 h-40 rounded-full bg-fuchsia-500/10 blur-3xl pointer-events-none"></div>
+                        <div class="relative flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+                            <div>
+                                <p class="text-[11px] font-bold uppercase tracking-[0.22em] text-indigo-300/90 mb-2">Admin Tool</p>
+                                <h2 class="text-2xl sm:text-3xl font-extrabold tracking-tight">Divine Pearl Importer</h2>
+                                <p class="text-sm text-white/60 mt-2 max-w-xl">Bring content from the Divine Pearls app into your CMS. Every language gets the same structure, and you can undo any import.</p>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <span v-for="s in 3" :key="s" class="h-1.5 rounded-full transition-all duration-300"
+                                      :class="s === pearl.state.step ? 'w-8 bg-indigo-400' : (s < pearl.state.step ? 'w-4 bg-indigo-500/70' : 'w-4 bg-white/15')"></span>
+                                <span class="ml-2 text-xs font-semibold text-white/70">Step {{ pearl.state.step }} of 3</span>
+                            </div>
                         </div>
                     </div>
 

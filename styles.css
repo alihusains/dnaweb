@@ -1,4 +1,29 @@
-/* Custom Fonts */
+/* ============================================================
+   ShiaEssentials CMS - Ultra Premium Design System
+   Palette: deep indigo ink + slate neutrals + single indigo accent
+   Radius system: cards 14px / inputs 10px / pills 999px
+   ============================================================ */
+
+:root {
+    --ink-950: #151329;
+    --ink-900: #1e1b3a;
+    --ink-800: #2a2650;
+    --accent: #4f46e5;
+    --accent-hover: #4338ca;
+    --accent-soft: rgba(79, 70, 229, 0.12);
+    --surface: #f5f6fa;
+    --card: #ffffff;
+    --border: #e7e8f0;
+    --border-strong: #d9dbe8;
+    --text: #20223a;
+    --muted: #6d7189;
+    --shadow-card: 0 1px 2px rgba(21, 19, 41, 0.04), 0 8px 24px -12px rgba(21, 19, 41, 0.10);
+    --shadow-pop: 0 24px 60px -20px rgba(21, 19, 41, 0.35);
+    --radius-card: 14px;
+    --radius-input: 10px;
+}
+
+/* ---------- Fonts ---------- */
 @font-face {
     font-family: 'ShiaEssentials';
     src: url('fonts/shiaessentials.ttf') format('truetype');
@@ -20,12 +45,16 @@
     font-style: normal;
 }
 
-[v-cloak] {
-    display: none;
-}
+[v-cloak] { display: none; }
 
 body {
-    font-family: 'Roboto', sans-serif !important;
+    font-family: 'Manrope', 'Roboto', sans-serif !important;
+    background:
+        radial-gradient(1100px 500px at 85% -10%, rgba(79, 70, 229, 0.07), transparent 60%),
+        radial-gradient(900px 420px at -10% 0%, rgba(79, 70, 229, 0.05), transparent 55%),
+        var(--surface) !important;
+    color: var(--text) !important;
+    letter-spacing: 0.01em;
 }
 
 .font-arabic {
@@ -39,18 +68,184 @@ body {
     line-height: 1.6;
 }
 
-/* Make sortable list dragging look nice */
+/* ---------- App header (premium ink bar) ---------- */
+#app header.bg-indigo-600 {
+    background: linear-gradient(120deg, var(--ink-950) 0%, var(--ink-900) 55%, var(--ink-800) 100%) !important;
+    box-shadow: 0 10px 30px -18px rgba(21, 19, 41, 0.7) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(8px);
+}
+
+#app header h1 {
+    letter-spacing: 0.02em;
+    font-weight: 800;
+}
+
+#app header h1 svg { opacity: 0.9; }
+
+/* Nav pills */
+#app header nav button {
+    border-radius: 999px !important;
+    padding: 0.375rem 0.875rem !important;
+    font-weight: 600 !important;
+    color: rgba(255, 255, 255, 0.68) !important;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#app header nav button:hover {
+    color: #ffffff !important;
+    background: rgba(255, 255, 255, 0.08) !important;
+}
+
+#app header nav button.bg-indigo-800 {
+    background: rgba(255, 255, 255, 0.14) !important;
+    color: #ffffff !important;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 4px 14px -6px rgba(0, 0, 0, 0.5);
+}
+
+/* Branch selector */
+#app header select {
+    border-radius: 999px !important;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+
+/* ---------- Cards ---------- */
+#app .bg-white.rounded-lg {
+    border-radius: var(--radius-card) !important;
+    border-color: var(--border) !important;
+    box-shadow: var(--shadow-card) !important;
+}
+
+#app .bg-white.shadow-xl {
+    border-radius: 18px !important;
+    box-shadow: var(--shadow-pop) !important;
+    border: 1px solid var(--border);
+}
+
+/* ---------- Accent lock: one indigo everywhere ---------- */
+#app .bg-indigo-600:not(header .bg-indigo-600) {
+    background: var(--accent) !important;
+}
+
+#app .hover\:bg-indigo-700:hover {
+    background: var(--accent-hover) !important;
+}
+
+#app .text-indigo-600 { color: var(--accent) !important; }
+#app .text-indigo-200 { color: rgba(255, 255, 255, 0.68) !important; }
+#app .border-indigo-500, #app .focus\:border-indigo-500:focus { border-color: var(--accent) !important; }
+#app .bg-indigo-50 { background: rgba(79, 70, 229, 0.06) !important; }
+#app .bg-indigo-100 { background: rgba(79, 70, 229, 0.10) !important; }
+
+/* ---------- Buttons ---------- */
+#app button.bg-indigo-600,
+#app button.bg-gray-400 {
+    border-radius: var(--radius-input) !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.01em;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+#app button.bg-indigo-600:not(:disabled) {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 18px -8px rgba(79, 70, 229, 0.55);
+}
+
+#app button.bg-indigo-600:not(:disabled):hover {
+    transform: translateY(-1px);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 12px 24px -10px rgba(79, 70, 229, 0.6);
+}
+
+#app button.bg-indigo-600:not(:disabled):active {
+    transform: translateY(0) scale(0.99);
+}
+
+#app button.bg-indigo-600:disabled {
+    background: #c7c9e2 !important;
+    box-shadow: none !important;
+}
+
+/* Secondary / ghost buttons */
+#app button.bg-white.text-indigo-600 {
+    border-radius: var(--radius-input) !important;
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+    font-weight: 700 !important;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#app button.bg-white.text-indigo-600:hover {
+    box-shadow: inset 0 0 0 1px var(--accent);
+    transform: translateY(-1px);
+}
+
+/* ---------- Forms ---------- */
+#app input, #app select, #app textarea {
+    border-radius: var(--radius-input) !important;
+    border-color: var(--border-strong) !important;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#app input:focus, #app select:focus, #app textarea:focus {
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 3px var(--accent-soft) !important;
+    outline: none !important;
+}
+
+#app label { font-weight: 600; color: var(--text); }
+
+/* ---------- Tables ---------- */
+#app table { border-collapse: separate; border-spacing: 0; }
+
+#app table thead th {
+    text-transform: uppercase;
+    font-size: 0.6875rem;
+    letter-spacing: 0.08em;
+    font-weight: 700;
+    color: var(--muted) !important;
+    background: #fafafd;
+    border-bottom: 1px solid var(--border);
+}
+
+#app table tbody td { border-color: var(--border) !important; }
+
+#app table tbody tr { transition: background 0.15s ease; }
+#app table tbody tr:hover { background: #f8f8fc; }
+
+/* Badges */
+#app .rounded-full.text-xs {
+    font-weight: 700 !important;
+    letter-spacing: 0.02em;
+}
+
+/* ---------- Progress bars ---------- */
+#app .bg-indigo-100.rounded-full {
+    background: rgba(79, 70, 229, 0.10) !important;
+    overflow: hidden;
+}
+
+#app .bg-indigo-100.rounded-full > .bg-indigo-600 {
+    background: linear-gradient(90deg, var(--accent), #7c74f0) !important;
+}
+
+/* ---------- Toggle switches ---------- */
+#app button.rounded-full[aria-pressed],
+#app .bg-gray-200.rounded-full,
+#app .bg-indigo-600.rounded-full {
+    border-radius: 999px !important;
+    transition: background 0.2s ease;
+}
+
+/* ---------- Sortable list ---------- */
 #sortable-list tr.sortable-ghost {
     opacity: 0.4;
     background-color: #f3f4f6;
 }
 
-/* Line Numbers for Textareas */
+/* ---------- Line numbers for textareas ---------- */
 .textarea-wrapper {
     position: relative;
     display: flex;
-    border: 1px solid #d1d5db; /* Tailwind gray-300 */
-    border-radius: 0.375rem; /* Tailwind rounded-md */
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-input);
     overflow: hidden;
     background-color: #fff;
 }
@@ -58,19 +253,19 @@ body {
 .textarea-wrapper:focus-within {
     outline: 2px solid transparent;
     outline-offset: 2px;
-    border-color: #6366f1; /* indigo-500 */
-    box-shadow: 0 0 0 1px #6366f1;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .line-numbers {
     padding: 0.5rem 0.25rem;
     text-align: right;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-    font-size: 0.875rem; /* text-sm */
-    line-height: 1.5rem; /* text-sm line-height */
-    color: #9ca3af; /* Tailwind gray-400 */
-    background-color: #f9fafb; /* Tailwind gray-50 */
-    border-right: 1px solid #e5e7eb; /* Tailwind gray-200 */
+    font-size: 0.875rem;
+    line-height: 1.5rem;
+    color: #9ca3af;
+    background-color: #fafafd;
+    border-right: 1px solid var(--border);
     user-select: none;
     min-width: 2rem;
     white-space: pre;
@@ -83,40 +278,59 @@ body {
     outline: none !important;
     box-shadow: none !important;
     border-radius: 0 !important;
-    line-height: 1.5rem; /* Must match .line-numbers line-height */
+    line-height: 1.5rem;
     padding: 0.5rem 0.75rem;
     resize: vertical;
 }
 
-/* For the RTL textarea specifically */
 .textarea-rtl .line-numbers {
     border-right: none;
-    border-left: 1px solid #e5e7eb;
+    border-left: 1px solid var(--border);
     text-align: left;
-    order: 2; /* Put line numbers on the right side for RTL */
+    order: 2;
 }
 
-.textarea-rtl .textarea-with-lines {
-    order: 1;
-}
+.textarea-rtl .textarea-with-lines { order: 1; }
 
-/* Ensure arabic textarea line height matches its font */
 .textarea-wrapper.font-arabic .line-numbers,
-.textarea-wrapper.font-arabic .textarea-with-lines {
-    line-height: 1.8; /* Match .font-arabic */
-}
+.textarea-wrapper.font-arabic .textarea-with-lines { line-height: 1.8; }
 
-/* Table inline inputs */
+/* ---------- Inline table inputs ---------- */
 .inline-input {
     width: 100%;
-    background-color: #f3f4f6; /* gray-100 */
-    border: 1px solid #d1d5db;
-    border-radius: 0.25rem;
+    background-color: #f6f6fa;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
     padding: 0.25rem 0.5rem;
     font-size: 0.875rem;
+    transition: all 0.15s ease;
 }
+
 .inline-input:focus {
     outline: none;
-    border-color: #6366f1; /* indigo-500 */
+    border-color: var(--accent);
     background-color: #fff;
+    box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* ---------- Scrollbars ---------- */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+    background: #cfd1e0;
+    border-radius: 999px;
+    border: 2px solid var(--surface);
+}
+::-webkit-scrollbar-thumb:hover { background: #b6b9cf; }
+
+/* ---------- Motion (respects reduced motion) ---------- */
+@media (prefers-reduced-motion: no-preference) {
+    #app .bg-white.rounded-lg {
+        animation: card-in 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes card-in {
+        from { opacity: 0; transform: translateY(6px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
 }
