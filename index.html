@@ -427,6 +427,9 @@
                                                 <button v-if="categoryMeta.content_source_id" @click="viewTranslations({id: categoryMeta.content_source_id})" class="bg-amber-100 text-amber-700 px-2 py-1 rounded text-[10px] hover:bg-amber-200 border border-amber-300" title="View Source">View</button>
                                             </div>
                                             <p class="text-[9px] text-amber-600 mt-1 leading-tight">If set, this category mirrors content from the ID provided.</p>
+                                            <p v-if="contentSourceFallback" class="text-[9px] text-red-600 font-medium mt-1 leading-tight">
+                                                Source #{{ contentSourceFallback }} has no content rows — showing this item's own rows.
+                                            </p>
                                         </div>
 
                                         <div class="flex items-center gap-2 bg-gray-50 p-2 rounded border border-gray-200">
@@ -510,7 +513,11 @@
                                     </div>
 
                                     <div v-if="translations.length === 0" class="text-center py-12 border border-dashed border-gray-200 rounded bg-gray-50">
-                                        <p class="text-sm text-gray-500">No content available. Paste text above to generate rows.</p>
+                                        <p v-if="isLoading" class="text-sm text-gray-500">Loading content…</p>
+                                        <p v-else class="text-sm text-gray-500">
+                                            No content rows found for category #{{ showTranslationsFor ? showTranslationsFor.id : '?' }}.
+                                            Paste text above to generate rows.
+                                        </p>
                                     </div>
 
                                     <div class="overflow-x-auto border border-gray-200 rounded">
@@ -979,7 +986,7 @@
                             <div class="rounded-md p-3 border" :class="pearl.state.scan.html > 0 ? 'bg-yellow-50 border-yellow-200' : 'bg-green-50 border-green-200'">
                                 <div class="text-2xl font-bold" :class="pearl.state.scan.html > 0 ? 'text-yellow-700' : 'text-green-700'">{{ pearl.state.scan.html.toLocaleString() }}</div>
                                 <div class="text-xs mt-1" :class="pearl.state.scan.html > 0 ? 'text-yellow-800' : 'text-green-800'">
-                                    {{ pearl.state.scan.html > 0 ? 'values contain HTML tags (like <font>) — imported as-is' : 'No HTML tags found ✓' }}
+                                    {{ pearl.state.scan.html > 0 ? 'values contain HTML tags (like &lt;font&gt;) — imported as-is' : 'No HTML tags found ✓' }}
                                 </div>
                             </div>
                             <div class="rounded-md p-3 border" :class="pearl.state.scan.orphanCodes > 0 ? 'bg-yellow-50 border-yellow-200' : 'bg-green-50 border-green-200'">
