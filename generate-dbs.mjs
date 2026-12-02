@@ -21,29 +21,53 @@ async function main() {
 
   console.log('\n--- Fetching data from Turso ---');
   const data = {};
+  const PAGE_SIZE = 5000;
   for (const table of ['languages', 'categories', 'item_translations', 'events', 'quran', 'quran_translations']) {
-    const result = await turso.execute(`SELECT * FROM ${table}`);
-    data[table] = result.rows;
-    console.log(`  ${table}: ${result.rows.length} rows`);
+    // The item table is ~200k rows; page by id so one HTTP response never has
+    // to carry the whole thing.
+    if (table === 'item_translations' || table === 'categories') {
+      const rows = [];
+      let cursor = -1;
+      for (;;) {
+        const page = await turso.execute({
+          sql: `SELECT * FROM ${table} WHERE id > ? ORDER BY id LIMIT ${PAGE_SIZE}`,
+          args: [cursor],
+        });
+        if (page.rows.length === 0) break;
+        rows.push(...page.rows);
+        cursor = Number(page.rows[page.rows.length - 1].id);
+        if (page.rows.length < PAGE_SIZE) break;
+      }
+      data[table] = rows;
+      console.log(`  ${table}: ${rows.length} rows (paged)`);
+    } else {
+      const result = await turso.execute(`SELECT * FROM ${table}`);
+      data[table] = result.rows;
+      console.log(`  ${table}: ${result.rows.length} rows`);
+    }
   }
   try {
     data.legacy_bookmark_map = (await turso.execute('SELECT * FROM legacy_bookmark_map')).rows;
     console.log(`  legacy_bookmark_map: ${data.legacy_bookmark_map.length} rows`);
   } catch { console.log('  legacy_bookmark_map: not found'); }
 
-  // Rename columns for new schema and assign sequential ayat_id
+  // Normalise both the old Turso shape (id/quran_id) and the canonical one
+  // (ayat_id/sura_id) into the release schema, and renumber sequentially.
   const ayatIdMap = new Map();
   if (data.quran) {
     data.quran = data.quran.map((r, i) => {
-      const { id, quran_id, ...rest } = r;
-      ayatIdMap.set(id, i + 1);
-      return { ayat_id: i + 1, sura_id: quran_id, ...rest };
+      const sourceId = r.ayat_id ?? r.id;
+      const suraId = r.sura_id ?? r.quran_id;
+      const { id, quran_id, ayat_id, sura_id, ...rest } = r;
+      ayatIdMap.set(sourceId, i + 1);
+      return { ayat_id: i + 1, sura_id: suraId, ...rest };
     });
   }
   if (data.quran_translations) {
     data.quran_translations = data.quran_translations.map(r => {
-      const { id, quran_id, ...rest } = r;
-      return { ayat_id: ayatIdMap.get(id) ?? id, ...rest };
+      const sourceId = r.ayat_id ?? r.quran_id;
+      const { id, quran_id, ayat_id, ...rest } = r;
+      return { ayat_id: ayatIdMap.get(sourceId) ?? sourceId, ...rest };
     });
   }
 

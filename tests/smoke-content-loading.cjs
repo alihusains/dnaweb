@@ -27,10 +27,10 @@
  *   SMOKE_PASSWORD   default test@123
  *   SMOKE_LANG       working language to select, default Urdu
  *   SMOKE_PATH       pipe-separated folder path to a leaf WITH content
- *                    default Divine Pearl (ur)|The Holy Quran|Juzz Wise|Juzz : 30
- *   SMOKE_ROWS       expected row count for that leaf, default 564
- *   SMOKE_EMPTY_ID   a leaf category id with NO content rows, default 4886
- *   SMOKE_CATEGORY_ID  leaf category id used for deep-link/rapid-nav checks, default 4884
+ *                    default The Holy Quran|Juzz Wise|Juzz : 30
+ *   SMOKE_ROWS       expected row count for that leaf, default 681
+ *   SMOKE_EMPTY_ID   a leaf category id with NO content rows, default 2001497
+ *   SMOKE_CATEGORY_ID  leaf category id used for deep-link/rapid-nav checks, default 2000185
  */
 const { chromium } = require('playwright');
 
@@ -38,10 +38,10 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:8080';
 const EMAIL = process.env.SMOKE_EMAIL || 'test@local.com';
 const PASSWORD = process.env.SMOKE_PASSWORD || 'test@123';
 const LANG = process.env.SMOKE_LANG || 'Urdu';
-const PATH = (process.env.SMOKE_PATH || 'Divine Pearl (ur)|The Holy Quran|Juzz Wise|Juzz : 30').split('|');
-const EXPECTED_ROWS = parseInt(process.env.SMOKE_ROWS || '564', 10);
-const EMPTY_ID = process.env.SMOKE_EMPTY_ID || '4886';
-const CATEGORY_ID = process.env.SMOKE_CATEGORY_ID || '4884';
+const PATH = (process.env.SMOKE_PATH || 'The Holy Quran|Juzz Wise|Juzz : 30').split('|');
+const EXPECTED_ROWS = parseInt(process.env.SMOKE_ROWS || '681', 10);
+const EMPTY_ID = process.env.SMOKE_EMPTY_ID || '2001497';
+const CATEGORY_ID = process.env.SMOKE_CATEGORY_ID || '2000185';
 
 const SLEEP = ms => new Promise(r => setTimeout(r, ms));
 let failures = 0;
@@ -143,8 +143,11 @@ const waitFor = async (page, pred, timeoutMs, label) => {
         await page2.click('button[type="submit"]');
         const s2 = await waitFor(page2, x => x.rows === EXPECTED_ROWS, 60000, 'deep link');
         check('5. deep link renders content rows', s2.rows === EXPECTED_ROWS, `got ${s2.rows}`);
-        const firstCell = await page2.locator('table tbody tr').first().locator('td').nth(2).innerText().catch(() => '');
-        check('5. first content cell is not empty', firstCell.trim().length > 0, firstCell.slice(0, 30));
+        // The first row is not guaranteed to have Arabic (some Urdu rows only
+        // carry the translation), so require text in any content column.
+        const firstCells = await page2.locator('table tbody tr').first().locator('td').allInnerTexts().catch(() => []);
+        const firstText = firstCells.slice(2, 6).map(t => t.trim()).filter(Boolean).join(' | ');
+        check('5. first content row has text', firstText.length > 0, firstText.slice(0, 40));
         await page2.close();
 
         check('No page errors', pageErrors.length === 0, pageErrors.join(' | ').slice(0, 200));

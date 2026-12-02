@@ -45,3 +45,11 @@ SMOKE_PATH="Folder A|Folder B|Leaf name" SMOKE_ROWS=120 \
 node tests/smoke-content-loading.cjs
 ```
 
+## Content database updates
+
+The CMS database is assembled from two independent sources: Gujarati from the
+`alihusains/dnaaa-v2` releases, and `en/ur/ro/az` from the Divine Pearl export.
+Either side can be refreshed on its own without touching the other.
+
+See [docs/content-updates.md](docs/content-updates.md) for the two-lane
+workflow, the CI setup, and the validation gates.
