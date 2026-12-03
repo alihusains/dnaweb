@@ -1,1 +1,5 @@
 node_modules/
+__pycache__/
+migrationscripts/build/
+migrationscripts/sources/
+divine-pearls-latest.sqlite

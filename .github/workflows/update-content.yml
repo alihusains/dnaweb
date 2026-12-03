@@ -1,0 +1,279 @@
+name: Update Content Databases
+
+# Two independent update lanes:
+#   gu  - use the committed mobile/database/database.sqlite (or a pinned
+#         mobile-v* release), rebuild only the Gujarati slice
+#   dp  - pull the Divine Pearl database, rebuild only en/ur/ro/az
+#
+# Each lane starts from the previous combined database (the
+# content-master.sqlite.gz release asset), so the untouched languages are
+# carried over byte-for-byte. The builder refuses to publish if their content
+# hashes move.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: 'Which source changed?'
+        type: choice
+        options:
+          - gu
+          - dp
+          - all
+        default: gu
+      gu_tag:
+        description: 'Mobile DB release tag, e.g. mobile-v2.66 (empty = committed mobile/database/database.sqlite)'
+        required: false
+        default: ''
+      dp_url:
+        description: 'Divine Pearl .sqlite URL (empty = latest release in DP_REPO)'
+        required: false
+        default: ''
+      dp_sha256:
+        description: 'Expected sha256 of the Divine Pearl file (optional)'
+        required: false
+        default: ''
+      publish_turso:
+        description: 'Replace production Turso content'
+        type: boolean
+        default: true
+      create_release:
+        description: 'Publish the split databases as a GitHub release'
+        type: boolean
+        default: true
+      force:
+        description: 'Rebuild and release even if the source checksum is unchanged'
+        type: boolean
+        default: false
+
+concurrency:
+  group: content-update
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sqlcipher
+          npm install
+
+      - name: Resolve previous combined database
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p build
+          FOUND=""
+          for tag in $(gh release list --limit 100 --json tagName --jq '.[].tagName'); do
+            if gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx 'content-master.sqlite.gz'; then
+              echo "Downloading master from $tag"
+              gh release download "$tag" --pattern content-master.sqlite.gz --dir build
+              gunzip -c build/content-master.sqlite.gz > build/master.sqlite
+              FOUND="$tag"
+              break
+            fi
+          done
+          if [ -z "$FOUND" ]; then
+            echo "No content-master.sqlite.gz found in previous releases."
+            if [ "${{ inputs.lane }}" != "all" ]; then
+              echo "::error::The first run must use lane=all to bootstrap the combined database."
+              exit 1
+            fi
+            echo "Bootstrapping from both sources."
+          else
+            echo "Base: $FOUND ($(du -h build/master.sqlite | cut -f1))"
+          fi
+
+      - name: Resolve Gujarati source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GU_TAG: ${{ inputs.gu_tag }}
+        run: |
+          if [ -n "$GU_TAG" ]; then
+            URL="https://github.com/alihusains/dnaweb/releases/download/$GU_TAG/database.sqlite"
+            echo "Pinned mobile release: $URL"
+            curl -fL "$URL" -o build/mobile.sqlite
+            curl -fL "https://github.com/alihusains/dnaweb/releases/download/$GU_TAG/metadata.json" \
+              -o build/mobile-metadata.json
+            EXPECTED=$(jq -r '.files.sqlite.sha256' build/mobile-metadata.json)
+            echo "$EXPECTED  build/mobile.sqlite" | sha256sum -c -
+            echo "LEGACY_ARG=--legacy build/mobile.sqlite" >> "$GITHUB_ENV"
+          else
+            echo "Using committed mobile database: mobile/database/database.sqlite"
+            (cd mobile && sha256sum -c database/database.sqlite.sha256)
+            echo "LEGACY_ARG=--legacy mobile/database/database.sqlite" >> "$GITHUB_ENV"
+          fi
+
+      - name: Resolve Divine Pearl source
+        env:
+          # A private Divine Pearl repo needs its own read token; the workflow's
+          # GITHUB_TOKEN only has access to this repository.
+          GH_TOKEN: ${{ secrets.DP_TOKEN || secrets.GITHUB_TOKEN }}
+          DP_TOKEN: ${{ secrets.DP_TOKEN }}
+          LANE: ${{ inputs.lane }}
+          DP_URL: ${{ inputs.dp_url }}
+          DP_SHA: ${{ inputs.dp_sha256 }}
+          DP_REPO: ${{ vars.DP_REPO }}
+          DP_ASSET: ${{ vars.DP_ASSET }}
+        run: |
+          if [ "$LANE" = "gu" ]; then
+            echo "Gujarati-only lane, Divine Pearl is not needed."
+            exit 0
+          fi
+          if [ -z "$DP_URL" ]; then
+            if [ -z "$DP_REPO" ]; then
+              echo "::error::Set the DP_REPO repository variable (owner/repo) or pass dp_url."
+              exit 1
+            fi
+            ASSET_NAME="${DP_ASSET:-divine-pearls.sqlite}"
+            DP_URL=$(gh api "repos/$DP_REPO/releases/latest" | jq -r --arg name "$ASSET_NAME" '.assets[] | select(.name == $name) | .browser_download_url' | head -1)
+            if [ -z "$DP_URL" ]; then
+              DP_URL=$(gh api "repos/$DP_REPO/releases/latest" | jq -r '.assets[] | select(.name | endswith(".sqlite")) | .browser_download_url' | head -1)
+            fi
+          fi
+          if [ -z "$DP_URL" ]; then
+            echo "::error::No Divine Pearl .sqlite asset found."
+            exit 1
+          fi
+          echo "Divine Pearl: $DP_URL"
+          # Public assets must be fetched without an Authorization header;
+          # GitHub rejects token auth on the web download endpoint.
+          if [ -n "${DP_TOKEN:-}" ]; then
+            curl -fL -H "Authorization: Bearer $DP_TOKEN" "$DP_URL" -o build/divine-pearls.sqlite
+          else
+            curl -fL "$DP_URL" -o build/divine-pearls.sqlite
+          fi
+          if [ -n "$DP_SHA" ]; then
+            echo "$DP_SHA  build/divine-pearls.sqlite" | sha256sum -c -
+          fi
+          echo "DP_ARG=--divine-pearl build/divine-pearls.sqlite" >> "$GITHUB_ENV"
+
+      - name: Build combined database
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LANE: ${{ inputs.lane }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          FORCE_ARG=""
+          if [ "$FORCE" = "true" ]; then FORCE_ARG="--force"; fi
+          set +e
+          python3 migrationscripts/dp-dna-combined.py \
+            --update "$LANE" \
+            --base build/master.sqlite \
+            --out build/combined.sqlite \
+            --report build/combined-report.json \
+            $DP_ARG $LEGACY_ARG $FORCE_ARG
+          code=$?
+          set -e
+          if [ $code -eq 3 ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No source changes; nothing to publish."
+            exit 0
+          fi
+          if [ $code -ne 0 ]; then
+            exit $code
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          gzip -9 -c build/combined.sqlite > build/content-master.sqlite.gz
+
+      - name: Publish to Turso
+        if: steps.build.outputs.changed == 'true' && inputs.publish_turso
+        env:
+          TURSO_URL: ${{ secrets.TURSO_URL || secrets.TURSO_DB_URL }}
+          TURSO_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN || secrets.TURSO_TOKEN }}
+        run: |
+          node migrationscripts/publish-turso.mjs \
+            --file build/combined.sqlite \
+            --url "$TURSO_URL" \
+            --token "$TURSO_TOKEN" \
+            --backup "build/turso-backup-$(date +%Y%m%d-%H%M%S).sqlite"
+
+      - name: Upload Turso rollback backup
+        if: always() && steps.build.outputs.changed == 'true' && inputs.publish_turso
+        uses: actions/upload-artifact@v4
+        with:
+          name: turso-backup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/turso-backup-*.sqlite
+          retention-days: 14
+
+      - name: Determine version
+        if: steps.build.outputs.changed == 'true' && inputs.publish_turso && inputs.create_release
+        id: version
+        run: |
+          CURRENT=$(python3 -c "import json; print(json.load(open('version.json'))['version'])")
+          MAJOR=${CURRENT%%.*}
+          MINOR=${CURRENT#*.}
+          VERSION="$MAJOR.$((MINOR + 1))"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Publishing v$VERSION"
+
+      - name: Generate split databases
+        if: steps.build.outputs.changed == 'true' && inputs.publish_turso && inputs.create_release
+        env:
+          TURSO_URL: ${{ secrets.TURSO_URL || secrets.TURSO_DB_URL }}
+          TURSO_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN || secrets.TURSO_TOKEN }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_BRANCH: production
+          DB_VERSION: ${{ steps.version.outputs.version }}
+        run: node generate-dbs.mjs
+
+      - name: Commit version.json
+        if: steps.build.outputs.changed == 'true' && inputs.publish_turso && inputs.create_release
+        run: |
+          printf '{"version": "%s"}\n' "${{ steps.version.outputs.version }}" > version.json
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add version.json
+          git diff --cached --quiet || git commit -m "chore(release): v${{ steps.version.outputs.version }} [bot]"
+          git push origin "HEAD:${{ github.ref_name }}"
+
+      - name: Create release
+        if: steps.build.outputs.changed == 'true' && inputs.publish_turso && inputs.create_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: "Release v${{ steps.version.outputs.version }}"
+          body: |
+            **Lane:** ${{ inputs.lane }}
+            **Gujarati source:** ${{ inputs.gu_tag || 'committed mobile database' }}
+            **Divine Pearl source:** ${{ inputs.dp_url || 'latest DP release' }}
+
+            Files: `database.sqlite` + `database_{lang}.sqlite`
+          files: |
+            release_files/*
+            build/content-master.sqlite.gz
+            build/combined-report.json
+
+      - name: Keep only the newest master asset
+        if: steps.build.outputs.changed == 'true' && inputs.publish_turso && inputs.create_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_TAG: v${{ steps.version.outputs.version }}
+        run: |
+          for tag in $(gh release list --limit 100 --json tagName --jq '.[].tagName'); do
+            [ "$tag" = "$CURRENT_TAG" ] && continue
+            if gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx 'content-master.sqlite.gz'; then
+              gh release delete-asset "$tag" content-master.sqlite.gz -y || true
+            fi
+          done

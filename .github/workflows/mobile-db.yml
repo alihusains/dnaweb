@@ -1,0 +1,207 @@
+name: Update Mobile Database
+
+# Refreshes v2/events from the Google Sheets API, verifies the schema v4
+# Quran layer, commits the full database, and publishes the base + tafsir
+# variants as a mobile-vX.Y release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_update:
+        description: 'Skip the Sheets fetch and only verify/build/release the committed database'
+        type: boolean
+        default: false
+      allow_shrink:
+        description: 'Allow v2 to shrink (only after checking the sheet)'
+        type: boolean
+        default: false
+      force:
+        description: 'Release even if the database did not change'
+        type: boolean
+        default: false
+      create_release:
+        description: 'Publish the mobile-vX.Y GitHub release'
+        type: boolean
+        default: true
+
+concurrency:
+  group: mobile-database
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests
+          sudo apt-get update
+          sudo apt-get install -y sqlite3 jq zstd
+
+      - name: Refresh v2 and events
+        if: ${{ inputs.skip_update == false }}
+        env:
+          DEPLOYMENT_ID_1: ${{ secrets.DEPLOYMENT_ID_1 }}
+          DEPLOYMENT_ID_2: ${{ secrets.DEPLOYMENT_ID_2 }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.allow_shrink }}" = "true" ]; then
+            ARGS="--allow-shrink"
+          fi
+          python mobile/update_db.py $ARGS
+
+      - name: Verify full database
+        run: python mobile/verify_quran.py mobile/database/database.sqlite
+
+      - name: Detect database changes
+        run: |
+          if git diff --quiet -- mobile/database/database.sqlite mobile/db_version.json; then
+            echo "CHANGED=0" >> "$GITHUB_ENV"
+          else
+            echo "CHANGED=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Read database version
+        run: echo "DB_VERSION=$(jq -r .version mobile/db_version.json)" >> "$GITHUB_ENV"
+
+      - name: Checksums and full zstd
+        run: |
+          cd mobile
+          sha256sum database/database.sqlite > database/database.sqlite.sha256
+          zstd -19 -f database/database.sqlite -o database/database.sqlite.zst
+          echo "DB_SIZE=$(stat -c%s database/database.sqlite)" >> "$GITHUB_ENV"
+          echo "DB_ZST_SIZE=$(stat -c%s database/database.sqlite.zst)" >> "$GITHUB_ENV"
+          echo "DB_SHA256=$(cut -d ' ' -f1 database/database.sqlite.sha256)" >> "$GITHUB_ENV"
+
+      - name: Commit database changes
+        if: env.CHANGED == '1'
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+          git add mobile/database/database.sqlite \
+                  mobile/database/database.sqlite.sha256 \
+                  mobile/db_version.json
+          git diff --cached --quiet || (git commit -m "chore(mobile): v${DB_VERSION} database" && git push)
+
+      - name: Build base and tafsir variants
+        run: |
+          python mobile/make_base.py \
+            --db mobile/database/database.sqlite \
+            --out mobile/database/database-base.sqlite
+          python mobile/verify_quran.py mobile/database/database-base.sqlite --no-tafsir
+
+          python mobile/export_tafsir.py \
+            --db mobile/database/database.sqlite \
+            --out mobile/database/quran_tafsir.sqlite
+          python mobile/verify_quran.py mobile/database/quran_tafsir.sqlite --tafsir-only
+
+          cd mobile
+          sha256sum database/database-base.sqlite > database/database-base.sqlite.sha256
+          sha256sum database/quran_tafsir.sqlite > database/quran_tafsir.sqlite.sha256
+          zstd -19 -f database/database-base.sqlite -o database/database-base.sqlite.zst
+          zstd -19 -f database/quran_tafsir.sqlite -o database/quran_tafsir.sqlite.zst
+
+          echo "BASE_SIZE=$(stat -c%s database/database-base.sqlite)" >> "$GITHUB_ENV"
+          echo "BASE_ZST_SIZE=$(stat -c%s database/database-base.sqlite.zst)" >> "$GITHUB_ENV"
+          echo "BASE_SHA256=$(cut -d ' ' -f1 database/database-base.sqlite.sha256)" >> "$GITHUB_ENV"
+          echo "TAFSIR_SIZE=$(stat -c%s database/quran_tafsir.sqlite)" >> "$GITHUB_ENV"
+          echo "TAFSIR_ZST_SIZE=$(stat -c%s database/quran_tafsir.sqlite.zst)" >> "$GITHUB_ENV"
+          echo "TAFSIR_SHA256=$(cut -d ' ' -f1 database/quran_tafsir.sqlite.sha256)" >> "$GITHUB_ENV"
+
+      - name: Create metadata.json
+        run: |
+          GENERATED_AT=$(TZ=Asia/Dubai date '+%d-%m-%Y %H:%M:%S GMT+4')
+          mkdir -p mobile/dist
+          jq -n \
+            --arg version "${DB_VERSION}" \
+            --arg generated_at "${GENERATED_AT}" \
+            --argjson size "${DB_SIZE}" \
+            --argjson zst_size "${DB_ZST_SIZE}" \
+            --argjson base_size "${BASE_SIZE}" \
+            --argjson base_zst_size "${BASE_ZST_SIZE}" \
+            --argjson tafsir_size "${TAFSIR_SIZE}" \
+            --argjson tafsir_zst_size "${TAFSIR_ZST_SIZE}" \
+            --arg sha "${DB_SHA256}" \
+            --arg base_sha "${BASE_SHA256}" \
+            --arg tafsir_sha "${TAFSIR_SHA256}" \
+            '{
+              version: $version,
+              files: {
+                sqlite: {name: "database.sqlite", size: $size, sha256: $sha},
+                sqlite_zst: {name: "database.sqlite.zst", size: $zst_size},
+                base_sqlite: {name: "database-base.sqlite", size: $base_size, sha256: $base_sha},
+                base_sqlite_zst: {name: "database-base.sqlite.zst", size: $base_zst_size},
+                tafsir_sqlite: {name: "quran_tafsir.sqlite", size: $tafsir_size, sha256: $tafsir_sha},
+                tafsir_sqlite_zst: {name: "quran_tafsir.sqlite.zst", size: $tafsir_zst_size}
+              },
+              generated_at: $generated_at
+            }' > mobile/dist/metadata.json
+
+      - name: Choose release tag
+        if: inputs.create_release && (env.CHANGED == '1' || inputs.force)
+        run: |
+          VERSION="${DB_VERSION}"
+          while git ls-remote --tags origin "refs/tags/mobile-v${VERSION}" | grep -q "mobile-v${VERSION}"; do
+            echo "Tag mobile-v${VERSION} already exists; incrementing patch."
+            PATCH=$(echo "$VERSION" | awk -F. '{print $NF}')
+            BASE=$(echo "$VERSION" | sed 's/\.[0-9]*$//')
+            PATCH=$((PATCH + 1))
+            VERSION="${BASE}.${PATCH}"
+          done
+          echo "RELEASE_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=mobile-v${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Create GitHub release
+        if: inputs.create_release && (env.CHANGED == '1' || inputs.force)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASE_TS=$(TZ=Asia/Dubai date '+%d-%m-%Y %H:%M:%S GMT+4')
+          gh release create "${RELEASE_TAG}" \
+            mobile/database/database.sqlite \
+            mobile/database/database.sqlite.zst \
+            mobile/database/database-base.sqlite \
+            mobile/database/database-base.sqlite.zst \
+            mobile/database/quran_tafsir.sqlite \
+            mobile/database/quran_tafsir.sqlite.zst \
+            mobile/dist/metadata.json \
+            --title "Mobile Database v${RELEASE_VERSION}" \
+            --notes "Automated mobile database release
+
+          Database version: v${DB_VERSION}
+          Release time: ${RELEASE_TS}
+
+          Assets: full database, no-tafsir base, standalone tafsir, zstd
+          archives, and metadata.json."
+
+      - name: Update latest pointer
+        if: inputs.create_release && (env.CHANGED == '1' || inputs.force)
+        run: |
+          UPDATED_AT=$(TZ=Asia/Dubai date '+%d-%m-%Y %H:%M:%S GMT+4')
+          # latest stays X.YY because the app compares numeric versions.
+          # The tag may carry a patch suffix when a release is republished.
+          cat <<EOF > mobile/latest.json
+          {
+            "latest": "${DB_VERSION}",
+            "tag": "${RELEASE_TAG}",
+            "updated_at": "${UPDATED_AT}"
+          }
+          EOF
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email 'github-actions[bot]@users.noreply.github.com'
+          git add mobile/latest.json
+          git diff --cached --quiet || (git commit -m "chore(mobile): ${RELEASE_TAG} [bot]" && git push)

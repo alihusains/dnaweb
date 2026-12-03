@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const ROOT = '/Users/alihusainsorathiya/Documents/projects/dnaweb';
+const ROOT = __dirname;
 const PORT = 8080;
 
 const MIME = {
@@ -29,7 +29,11 @@ const NO_CACHE = {
   'expires': '0',
 };
 
-function proxyToTurso(req, res, tursoHost) {
+const SQLITE_EXTENSIONS = new Set([
+  '.db', '.sqlite', '.sqlite3', '.sq3', '.db3', '.sql',
+]);
+
+function proxyToTurso(req, res, tursoHost, onDone) {
   const targetUrl = `https://${tursoHost}${req.url}`;
   const u = new URL(targetUrl);
   const options = {
@@ -43,7 +47,6 @@ function proxyToTurso(req, res, tursoHost) {
   delete options.headers['accept-encoding'];
 
   const proxyReq = https.request(options, (proxyRes) => {
-    // Determine encoding for decompression
     const encoding = proxyRes.headers['content-encoding'];
     let decompress;
     if (encoding === 'gzip') {
@@ -77,6 +80,10 @@ function proxyToTurso(req, res, tursoHost) {
     res.end('Proxy error');
   });
   req.pipe(proxyReq);
+  if (onDone) {
+    proxyReq.on('close', onDone);
+    proxyReq.on('error', onDone);
+  }
 }
 
 function onRequest(req, res) {
@@ -104,6 +111,25 @@ function onRequest(req, res) {
     if (err) {
       res.writeHead(404, { 'Content-Type': 'text/plain', ...NO_CACHE });
       return res.end('Not found');
+    }
+    if (SQLITE_EXTENSIONS.has(ext)) {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${path.basename(filePath)}"`,
+        ...CORS_HEADERS,
+        ...NO_CACHE,
+      });
+      const read = fs.createReadStream(filePath);
+      read.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'text/plain', ...CORS_HEADERS, ...NO_CACHE });
+          res.end('Error serving file');
+        } else {
+          res.end();
+        }
+      });
+      read.pipe(res);
+      return;
     }
     res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', ...NO_CACHE });
     res.end(data);

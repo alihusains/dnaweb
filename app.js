@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@libsql/client/web';
+import { createDivinePearl } from './divine-pearl.js';
 
 const { createApp, ref, reactive, onMounted, computed, watch } = Vue;
 
@@ -80,6 +81,9 @@ const app = createApp({
 
         const showTranslationsFor = ref(null);
         const translations = ref([]);
+        const contentSourceFallback = ref(null); // set when a mirror source had no rows and own rows were shown
+        let loadedTranslationsSourceId = null;
+        let translationsRequestSeq = 0; // guards against out-of-order fetch responses
         const unsavedChanges = ref(false);
         const deletedTranslationIds = ref([]);
         const bulkInput = reactive({ arabic: '', transliteration: '', translation: '', english: '' });
@@ -242,98 +246,144 @@ const app = createApp({
             }
         };
 
+        let syncRouteRunning = false;
+        let syncRouteQueued = false;
+
         const syncRoute = async () => {
             if (!isLoggedIn.value) return;
-
-            const hash = window.location.hash.replace(/^#\/?/, "");
-            const parts = hash.split("/");
-            const view = parts[0] || "categories";
-            const id = parts[1];
-
-            // Migration check: Ensure content_source_id column exists
-            try {
-                await dbExecute("SELECT content_source_id FROM categories LIMIT 1");
-            } catch (e) {
-                console.log("Migration: Adding content_source_id column to categories table...");
-                try {
-                    await dbExecute("ALTER TABLE categories ADD COLUMN content_source_id INTEGER DEFAULT NULL");
-                } catch (migrationErr) {
-                    console.error("Migration failed:", migrationErr);
-                }
-            }
-
-            // Ensure categories are loaded for move dropdowns
-            fetchAllCategories();
-
-            // Helper to rebuild breadcrumbs and set current category
-            const restoreCategoryState = async (catId) => {
-                if (!catId) return null;
-                try {
-                    const res = await dbExecute({
-                        sql: "SELECT * FROM categories WHERE id = ?",
-                        args: [catId],
-                    });
-                    if (res.rows.length > 0) {
-                        const cat = res.rows[0];
-                        currentCategory.value = cat;
-
-                        const crumbs = [];
-                        crumbs.unshift({ id: cat.id, english_name: cat.english_name });
-                        let parentId = cat.parent_id;
-
-                        while (parentId) {
-                            const pRes = await dbExecute({
-                                sql: "SELECT id, parent_id, english_name FROM categories WHERE id = ?",
-                                args: [parentId],
-                            });
-                            if (pRes.rows.length > 0) {
-                                const p = pRes.rows[0];
-                                crumbs.unshift({ id: p.id, english_name: p.english_name });
-                                parentId = p.parent_id;
-                            } else {
-                                parentId = null;
-                            }
-                        }
-                        breadcrumbs.value = crumbs;
-                        return cat;
-                    }
-                } catch (e) {
-                    console.error("Failed to restore category state:", e);
-                }
-                return null;
-            };
-
-            // Avoid redundant navigation if state matches hash
-            if (currentView.value === view &&
-                ((view !== "categories" && view !== "translations") || (currentCategory.value?.id == id && (view !== "translations" || showTranslationsFor.value)))) {
+            // If a navigation is already in flight, remember that another one
+            // arrived so we re-run against the latest hash once we finish,
+            // instead of silently dropping the hashchange event.
+            if (syncRouteRunning) {
+                syncRouteQueued = true;
                 return;
             }
+            syncRouteRunning = true;
 
-            currentView.value = view;
+            try {
+                const hash = window.location.hash.replace(/^#\/?/, "");
+                const parts = hash.split("/");
+                const view = parts[0] || "categories";
+                const id = parts[1] ? String(parts[1]) : null;
 
-            if (view === "categories") {
-                showTranslationsFor.value = null;
-                if (id) {
-                    await restoreCategoryState(id);
-                    await fetchCategories(id);
-                } else {
-                    currentCategory.value = null;
-                    breadcrumbs.value = [];
-                    await fetchCategories(null);
+                // Migration check: Ensure content_source_id column exists
+                try {
+                    await dbExecute("SELECT content_source_id FROM categories LIMIT 1");
+                } catch (e) {
+                    console.log("Migration: Adding content_source_id column to categories table...");
+                    try {
+                        await dbExecute("ALTER TABLE categories ADD COLUMN content_source_id INTEGER DEFAULT NULL");
+                    } catch (migrationErr) {
+                        console.error("Migration failed:", migrationErr);
+                    }
                 }
-            } else if (view === "translations" && id) {
-                const cat = await restoreCategoryState(id);
-                if (cat) {
-                    await viewTranslations(cat, false); // false to avoid hash loop
+
+                // Ensure categories are loaded for move dropdowns (await to avoid race conditions)
+                await fetchAllCategories();
+
+                // Helper to rebuild breadcrumbs and set current category
+                const restoreCategoryState = async (catId) => {
+                    if (!catId) return null;
+                    try {
+                        const res = await dbExecute({
+                            sql: "SELECT * FROM categories WHERE id = ?",
+                            args: [catId],
+                        });
+                        if (res.rows.length > 0) {
+                            const cat = res.rows[0];
+                            currentCategory.value = cat;
+
+                            const crumbs = [];
+                            crumbs.unshift({ id: cat.id, english_name: cat.english_name });
+                            let parentId = cat.parent_id;
+
+                            while (parentId) {
+                                const pRes = await dbExecute({
+                                    sql: "SELECT id, parent_id, english_name FROM categories WHERE id = ?",
+                                    args: [parentId],
+                                });
+                                if (pRes.rows.length > 0) {
+                                    const p = pRes.rows[0];
+                                    crumbs.unshift({ id: p.id, english_name: p.english_name });
+                                    parentId = p.parent_id;
+                                } else {
+                                    parentId = null;
+                                }
+                            }
+                            breadcrumbs.value = crumbs;
+                            return cat;
+                        }
+                    } catch (e) {
+                        console.error("Failed to restore category state:", e);
+                    }
+                    return null;
+                };
+
+                // Avoid redundant navigation if state matches hash
+                const isSameView = currentView.value === view;
+                const isSameCategory = currentCategory.value && String(currentCategory.value.id) === String(id);
+                const isSameTranslation = showTranslationsFor.value && String(showTranslationsFor.value.id) === String(id);
+
+                if (isSameView) {
+                    if (view === "categories" && isSameCategory) {
+                        return;
+                    }
+                    if (view === "translations" && isSameTranslation) {
+                        return;
+                    }
+                    if (view !== "categories" && view !== "translations") {
+                        return;
+                    }
                 }
-            } else if (view === "users") {
-                await fetchUsers();
-            } else if (view === "languages") {
-                await fetchLanguages();
-            } else if (view === "db-sharing") {
-                await fetchAvailableTables();
-                await fetchCurrentVersion();
-                await fetchReleases();
+
+                currentView.value = view;
+
+                if (view === "categories") {
+                    showTranslationsFor.value = null;
+                    if (id) {
+                        const cat = await restoreCategoryState(id);
+                        if (!cat) {
+                            error.value = `Category ${id} not found`;
+                            currentCategory.value = null;
+                            breadcrumbs.value = [];
+                            await fetchCategories(null);
+                            return;
+                        }
+                        // Use the current category's language_code to fetch its children
+                        const langCode = cat.language_code || selectedLanguageCode.value;
+                        await fetchCategories(id, langCode);
+                    } else {
+                        currentCategory.value = null;
+                        breadcrumbs.value = [];
+                        await fetchCategories(null);
+                    }
+                } else if (view === "translations" && id) {
+                    const cat = await restoreCategoryState(id);
+                    if (cat) {
+                        if (!showTranslationsFor.value || showTranslationsFor.value.id !== cat.id) {
+                            await viewTranslations(cat, false);
+                        }
+                    }
+                } else if (view === "users") {
+                    await fetchUsers();
+                } else if (view === "languages") {
+                    await fetchLanguages();
+                } else if (view === "db-sharing") {
+                    await fetchAvailableTables();
+                    await fetchCurrentVersion();
+                    await fetchReleases();
+                } else if (view === "divine-pearl") {
+                    await pearl.onEnter();
+                }
+            } catch (err) {
+                console.error("syncRoute error:", err);
+                error.value = "Navigation error: " + err.message;
+            } finally {
+                syncRouteRunning = false;
+                if (syncRouteQueued) {
+                    syncRouteQueued = false;
+                    syncRoute();
+                }
             }
         };
 
@@ -538,7 +588,8 @@ const app = createApp({
         };
 
         // --- Navigation & Category Fetching ---
-        const fetchCategories = async (parentId) => {
+        const fetchCategories = async (parentId, languageCode = null) => {
+            const langCode = languageCode || selectedLanguageCode.value;
             isLoading.value = true;
             error.value = null;
             try {
@@ -546,12 +597,12 @@ const app = createApp({
                 if (parentId === null) {
                     result = await dbExecute({
                         sql: 'SELECT * FROM categories WHERE parent_id IS NULL AND language_code = ? ORDER BY sequence ASC',
-                        args: [selectedLanguageCode.value]
+                        args: [langCode]
                     });
                 } else {
                     result = await dbExecute({
                         sql: 'SELECT * FROM categories WHERE parent_id = ? AND language_code = ? ORDER BY sequence ASC',
-                        args: [parentId, selectedLanguageCode.value]
+                        args: [parentId, langCode]
                     });
                 }
 
@@ -1024,6 +1075,13 @@ const app = createApp({
             return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
         };
 
+        // --- Divine Pearl (external SQLite import engine) ---
+        const pearl = createDivinePearl({
+            dbExecute, dbBatch, initSqlWasm, downloadFile,
+            error, isLoading, currentUser,
+            languages, fetchLanguages, allCategories, fetchAllCategories
+        });
+
         // Export a single language database
         const exportSingleLanguageDb = async (langCode, langName) => {
             const SQL = await initSqlWasm();
@@ -1253,31 +1311,53 @@ const app = createApp({
 
         // --- Content Management (Translations & Meta) ---
         const viewTranslations = async (category, shouldUpdateHash = true) => {
+            if (!category || category.id == null) return;
+
             await fetchAllCategories();
-            showTranslationsFor.value = category;
+
+            // Always work with the full, freshest category row. Callers can pass
+            // partial objects (e.g. the "View" button sends {id}) and list rows
+            // from fetchCategories don't include every column (content_source_id).
+            let fullCategory = category;
+            try {
+                const fresh = await dbExecute({
+                    sql: 'SELECT * FROM categories WHERE id = ?',
+                    args: [category.id]
+                });
+                if (fresh.rows.length > 0) fullCategory = fresh.rows[0];
+            } catch (e) {
+                console.error('Failed to refresh category before opening content view:', e);
+            }
+
+            showTranslationsFor.value = fullCategory;
             unsavedChanges.value = false;
             deletedTranslationIds.value = [];
+            contentSourceFallback.value = null;
 
             if (shouldUpdateHash) {
-                updateHash('translations', category.id);
-                return; // syncRoute will handle the rest
+                updateHash('translations', fullCategory.id);
             }
+
+            // load the content directly regardless of hash-triggered syncRoute
+            // (syncRoute may skip reloading when the category is already selected)
 
             bulkInput.arabic = '';
             bulkInput.transliteration = '';
             bulkInput.translation = '';
+            bulkInput.english = '';
 
             // Populate category meta for editing on the content screen
             categoryMeta.value = {
-                audio_url: category.audio_url == null ? '' : String(category.audio_url),
-                video_url: category.video_url == null ? '' : String(category.video_url),
-                duas_url: category.duas_url == null ? '' : String(category.duas_url),
-                is_trans: category.is_trans === 1,
-                related1: category.related1,
-                related2: category.related2,
-                notify_hijri_date: category.notify_hijri_date == null ? '' : String(category.notify_hijri_date),
-                label1: category.label1 == null ? '' : String(category.label1),
-                label2: category.label2 == null ? '' : String(category.label2)
+                audio_url: fullCategory.audio_url == null ? '' : String(fullCategory.audio_url),
+                video_url: fullCategory.video_url == null ? '' : String(fullCategory.video_url),
+                duas_url: fullCategory.duas_url == null ? '' : String(fullCategory.duas_url),
+                is_trans: Number(fullCategory.is_trans) === 1,
+                related1: fullCategory.related1,
+                related2: fullCategory.related2,
+                content_source_id: fullCategory.content_source_id == null ? null : fullCategory.content_source_id,
+                notify_hijri_date: fullCategory.notify_hijri_date == null ? '' : String(fullCategory.notify_hijri_date),
+                label1: fullCategory.label1 == null ? '' : String(fullCategory.label1),
+                label2: fullCategory.label2 == null ? '' : String(fullCategory.label2)
             };
 
             if (languages.value.length > 0 && !selectedLanguageId.value) {
@@ -1294,23 +1374,60 @@ const app = createApp({
         const fetchTranslationsForCategoryAndLanguage = async () => {
             if (!showTranslationsFor.value) return;
 
+            const requestSeq = ++translationsRequestSeq;
+
             isLoading.value = true;
             error.value = null;
 
             try {
+                const catId = showTranslationsFor.value.id;
+
                 // Check if this category reuses content from another source
-                let sourceId = showTranslationsFor.value.id;
+                let sourceId = catId;
                 if (showTranslationsFor.value.content_source_id) {
                     sourceId = showTranslationsFor.value.content_source_id;
                     console.log(`Reusing content from category ID: ${sourceId}`);
                 }
 
-                const result = await dbExecute({
-                    sql: 'SELECT * FROM item_translations WHERE category_id = ? ORDER BY sequence ASC',
-                    args: [sourceId]
-                });
+                // Drop rows from a previously opened category so stale content is
+                // never shown while the new query is in flight (or if it fails)
+                if (loadedTranslationsSourceId !== sourceId) {
+                    translations.value = [];
+                    loadedTranslationsSourceId = null;
+                    contentSourceFallback.value = null;
+                }
 
-                translations.value = result.rows.map(row => {
+                const runQuery = async (targetId) => {
+                    const res = await dbExecute({
+                        // id tie-breaker keeps ordering deterministic when rows share a sequence
+                        sql: 'SELECT * FROM item_translations WHERE category_id = ? ORDER BY sequence ASC, id ASC',
+                        args: [targetId]
+                    });
+                    return res.rows;
+                };
+
+                let rows = await runQuery(sourceId);
+
+                // Edge case: broken/stale "Reuse Content From" reference. If the
+                // source has no rows but this category has its own, show the own
+                // rows instead of a silently empty grid.
+                let fallbackSourceId = null;
+                if (rows.length === 0 && sourceId !== catId) {
+                    const ownRows = await runQuery(catId);
+                    if (ownRows.length > 0) {
+                        rows = ownRows;
+                        fallbackSourceId = sourceId;
+                        console.warn(`Content source #${sourceId} has no rows; showing own content of category #${catId}.`);
+                    }
+                }
+                // A newer request may have been started while this one was in
+                // flight - never let an older response overwrite it.
+                if (requestSeq !== translationsRequestSeq) return;
+
+                contentSourceFallback.value = fallbackSourceId;
+                loadedTranslationsSourceId = sourceId;
+
+                translations.value = rows.map(row => {
                     const catMatch = allCategories.value.find(c => c.id === row.category_id);
                     return {
                         id: row.id,
@@ -1326,9 +1443,13 @@ const app = createApp({
                     };
                 });
             } catch (err) {
-                error.value = "Failed to load content: " + err.message;
+                if (requestSeq === translationsRequestSeq) {
+                    error.value = "Failed to load content: " + err.message;
+                }
             } finally {
-                isLoading.value = false;
+                if (requestSeq === translationsRequestSeq) {
+                    isLoading.value = false;
+                }
             }
         };
 
@@ -1347,6 +1468,9 @@ const app = createApp({
             isLoading.value = true;
             error.value = null;
             try {
+                const previousSourceId = showTranslationsFor.value.content_source_id || null;
+                const newSourceId = categoryMeta.value.content_source_id || null;
+
                 await dbExecute({
                     sql: `UPDATE categories SET
                             audio_url = ?, video_url = ?, duas_url = ?,
@@ -1359,7 +1483,7 @@ const app = createApp({
                         categoryMeta.value.duas_url || null,
                         categoryMeta.value.related1 || null,
                         categoryMeta.value.related2 || null,
-                        categoryMeta.value.content_source_id || null,
+                        newSourceId,
                         categoryMeta.value.notify_hijri_date || null,
                         categoryMeta.value.label1 || null,
                         categoryMeta.value.label2 || null,
@@ -1367,6 +1491,28 @@ const app = createApp({
                         showTranslationsFor.value.id
                     ]
                 });
+
+                // Keep the in-memory category in sync with what was saved so
+                // later loads/saves don't use stale meta values.
+                Object.assign(showTranslationsFor.value, {
+                    audio_url: categoryMeta.value.audio_url || null,
+                    video_url: categoryMeta.value.video_url || null,
+                    duas_url: categoryMeta.value.duas_url || null,
+                    related1: categoryMeta.value.related1 || null,
+                    related2: categoryMeta.value.related2 || null,
+                    content_source_id: newSourceId,
+                    notify_hijri_date: categoryMeta.value.notify_hijri_date || null,
+                    label1: categoryMeta.value.label1 || null,
+                    label2: categoryMeta.value.label2 || null,
+                    is_trans: categoryMeta.value.is_trans ? 1 : 0
+                });
+
+                // If the reuse source changed, refresh the grid so it reflects
+                // the new source immediately.
+                if (String(previousSourceId || '') !== String(newSourceId || '')) {
+                    await fetchTranslationsForCategoryAndLanguage();
+                }
+
                 alert("Category properties saved successfully!");
             } catch (err) {
                 error.value = "Failed to save category properties: " + err.message;
@@ -1666,7 +1812,7 @@ const app = createApp({
             const maxLines = Math.max(arLines.length, trLines.length, tlLines.length, enLines.length);
 
             let currentSeq = translations.value.length > 0 ? Math.max(...translations.value.map(t => t.sequence)) : 0;
-            const langTitle = showTranslationsFor.value.english_name;
+            const langTitle = showTranslationsFor.value.english_name || '';
 
             const newTranslations = [];
             for (let i = 0; i < maxLines; i++) {
@@ -1708,7 +1854,7 @@ const app = createApp({
             translations.value.push({
                 id: null,
                 sequence: currentSeq + 1,
-                language_title: showTranslationsFor.value.english_name,
+                language_title: showTranslationsFor.value.english_name || '',
                 arabic: '',
                 transliteration: '',
                 translation: '',
@@ -1796,6 +1942,7 @@ const app = createApp({
                 // 2. Process Inserts/Updates
                 validRows.forEach((row) => {
                     const targetCatId = row.new_category_id || catId;
+                    const title = row.language_title == null ? '' : String(row.language_title).trim();
                     if (row.id) {
                         // Update
                         stmts.push({
@@ -1803,7 +1950,7 @@ const app = createApp({
                                     category_id = ?, sequence = ?, language_title = ?, arabic = ?, translation = ?, transliteration = ?, english = ?, is_visible = ?
                                   WHERE id = ?`,
                             args: [
-                                targetCatId, row.sequence, row.language_title.trim(), row.arabic == null ? null : row.arabic.trim(), row.translation == null ? null : row.translation.trim(), row.transliteration == null ? null : row.transliteration.trim(), row.english == null ? null : row.english.trim(), row.is_visible ? 1 : 0, row.id
+                                targetCatId, row.sequence, title, row.arabic == null ? null : row.arabic.trim(), row.translation == null ? null : row.translation.trim(), row.transliteration == null ? null : row.transliteration.trim(), row.english == null ? null : row.english.trim(), row.is_visible ? 1 : 0, row.id
                             ]
                         });
                     } else {
@@ -1813,7 +1960,7 @@ const app = createApp({
                                     (category_id, sequence, language_title, arabic, translation, transliteration, english, is_visible)
                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
                             args: [
-                                targetCatId, row.sequence, row.language_title.trim(), row.arabic == null ? null : row.arabic.trim(), row.translation == null ? null : row.translation.trim(), row.transliteration == null ? null : row.transliteration.trim(), row.english == null ? null : row.english.trim(), row.is_visible ? 1 : 0
+                                targetCatId, row.sequence, title, row.arabic == null ? null : row.arabic.trim(), row.translation == null ? null : row.translation.trim(), row.transliteration == null ? null : row.transliteration.trim(), row.english == null ? null : row.english.trim(), row.is_visible ? 1 : 0
                             ]
                         });
                     }
@@ -1883,12 +2030,15 @@ const app = createApp({
             allCategories,
 
             showTranslationsFor, translations, unsavedChanges, bulkInput, selectedLanguageId, selectedLanguageName, categoryMeta,
+            contentSourceFallback,
             viewTranslations, closeTranslations, processBulkTranslations, getLineNumbers,
             updateParentId, updateRowCategoryId,
             importFromCsv, addTranslationRow, removeTranslationRow, toggleEditTranslation, copySql, sortTranslations, saveTranslations, saveCategoryMeta,
 
             availableTables, githubToken, dbSharingSettings, dbSharingPresets, latestPublishedDb, publishedReleases, currentDbVersion,
-            triggerPublishWorkflow, savePreset, loadPreset, deletePreset, copyToClipboard, updateHash
+            triggerPublishWorkflow, savePreset, loadPreset, deletePreset, copyToClipboard, updateHash,
+
+            pearl
         };
     }
 });
