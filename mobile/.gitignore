@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+api_responses/*.json
+api_responses_backup/
+database/*.tmp
+database/database.sqlite.zst
+database/database-base.sqlite
+database/database-base.sqlite.*
+database/quran_tafsir.sqlite
+database/quran_tafsir.sqlite.*
+dist/

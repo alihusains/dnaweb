@@ -1,7 +1,8 @@
 name: Update Content Databases
 
 # Two independent update lanes:
-#   gu  - pull the newest dnaaa-v2 release, rebuild only the Gujarati slice
+#   gu  - use the committed mobile/database/database.sqlite (or a pinned
+#         mobile-v* release), rebuild only the Gujarati slice
 #   dp  - pull the Divine Pearl database, rebuild only en/ur/ro/az
 #
 # Each lane starts from the previous combined database (the
@@ -21,7 +22,7 @@ on:
           - all
         default: gu
       gu_tag:
-        description: 'Gujarati release tag (empty = newest release)'
+        description: 'Mobile DB release tag, e.g. mobile-v2.66 (empty = committed mobile/database/database.sqlite)'
         required: false
         default: ''
       dp_url:
@@ -51,10 +52,6 @@ concurrency:
 
 permissions:
   contents: write
-
-env:
-  GU_REPO: alihusains/dnaaa-v2
-  GU_ASSET: database.sqlite
 
 jobs:
   update:
@@ -113,12 +110,18 @@ jobs:
           GU_TAG: ${{ inputs.gu_tag }}
         run: |
           if [ -n "$GU_TAG" ]; then
-            URL="https://github.com/$GU_REPO/releases/download/$GU_TAG/$GU_ASSET"
-            echo "Pinned Gujarati release: $URL"
-            curl -fL "$URL" -o build/legacy.sqlite
-            echo "LEGACY_ARG=--legacy build/legacy.sqlite" >> "$GITHUB_ENV"
+            URL="https://github.com/alihusains/dnaweb/releases/download/$GU_TAG/database.sqlite"
+            echo "Pinned mobile release: $URL"
+            curl -fL "$URL" -o build/mobile.sqlite
+            curl -fL "https://github.com/alihusains/dnaweb/releases/download/$GU_TAG/metadata.json" \
+              -o build/mobile-metadata.json
+            EXPECTED=$(jq -r '.files.sqlite.sha256' build/mobile-metadata.json)
+            echo "$EXPECTED  build/mobile.sqlite" | sha256sum -c -
+            echo "LEGACY_ARG=--legacy build/mobile.sqlite" >> "$GITHUB_ENV"
           else
-            echo "LEGACY_ARG=--legacy auto" >> "$GITHUB_ENV"
+            echo "Using committed mobile database: mobile/database/database.sqlite"
+            (cd mobile && sha256sum -c database/database.sqlite.sha256)
+            echo "LEGACY_ARG=--legacy mobile/database/database.sqlite" >> "$GITHUB_ENV"
           fi
 
       - name: Resolve Divine Pearl source
@@ -253,7 +256,7 @@ jobs:
           name: "Release v${{ steps.version.outputs.version }}"
           body: |
             **Lane:** ${{ inputs.lane }}
-            **Gujarati source:** ${{ inputs.gu_tag || 'latest dnaaa-v2 release' }}
+            **Gujarati source:** ${{ inputs.gu_tag || 'committed mobile database' }}
             **Divine Pearl source:** ${{ inputs.dp_url || 'latest DP release' }}
 
             Files: `database.sqlite` + `database_{lang}.sqlite`

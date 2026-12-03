@@ -5,7 +5,7 @@ dp-dna-combined.py
 
 Build one five-language CMS database from two independent sources.
 
-    gu            <- alihusains/dnaaa-v2 legacy release (v2 + quran_final + events)
+    gu            <- mobile/database/database.sqlite (v2 + quran_final view + events)
     en/ur/ro/az   <- Divine Pearl SQLite (Category + Item)
 
 Both sources are opened read-only. The output is a fresh, deterministic build
@@ -15,11 +15,11 @@ which CI treats as "nothing to publish".
 
 Examples
 --------
-    # normal refresh: download the newest Gujarati release and verify its sha256
+    # normal refresh: use the committed mobile/database/database.sqlite
     python migrationscripts/dp-dna-combined.py \
         --divine-pearl divine-pearls-latest.sqlite
 
-    # build from a Gujarati file already on disk (no network)
+    # build from another Gujarati file on disk (no network)
     python migrationscripts/dp-dna-combined.py \
         --divine-pearl divine-pearls-latest.sqlite \
         --legacy /path/to/database.sqlite
@@ -73,12 +73,14 @@ DEFAULT_BUILD_DIR = HERE / "build"
 DEFAULT_CACHE_DIR = HERE / "sources"
 DEFAULT_DIVINE_PEARL = REPO_ROOT / "divine-pearls-latest.sqlite"
 
-LEGACY_REPO = "alihusains/dnaaa-v2"
-LEGACY_API_URL = "https://api.github.com/repos/{}/releases/latest".format(LEGACY_REPO)
+LEGACY_REPO = "alihusains/dnaweb"
 LEGACY_ASSET_NAME = "database.sqlite"
-LEGACY_VERSION_URL = (
-    "https://raw.githubusercontent.com/{}/refs/heads/main/db_version.json".format(LEGACY_REPO)
+LEGACY_LATEST_URL = (
+    "https://raw.githubusercontent.com/{}/refs/heads/main/mobile/latest.json".format(LEGACY_REPO)
 )
+LEGACY_RELEASE_API = "https://api.github.com/repos/{}/releases/tags/{}"
+DEFAULT_MOBILE_DB = REPO_ROOT / "mobile" / "database" / "database.sqlite"
+MOBILE_VERSION_FILE = REPO_ROOT / "mobile" / "db_version.json"
 
 LANGUAGES = (
     (1, "gu", "Gujarati", 0),
@@ -429,7 +431,7 @@ class EntityMapWriter:
 # source resolution
 # =============================================================================
 
-def _github_release_metadata() -> dict:
+def _github_release_metadata(tag: str | None = None) -> dict:
     headers = {
         "User-Agent": "dnaweb-dp-dna-combined/1.0",
         "Accept": "application/vnd.github+json",
@@ -438,17 +440,27 @@ def _github_release_metadata() -> dict:
     if token:
         # Actions' token lifts the 60 request/hour anonymous API limit.
         headers["Authorization"] = "Bearer {}".format(token)
-    request = urllib.request.Request(LEGACY_API_URL, headers=headers)
+
+    if not tag:
+        request = urllib.request.Request(LEGACY_LATEST_URL, headers=headers)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            latest = json.load(response)
+        tag = (latest.get("tag") or "").strip()
+        if not tag:
+            raise RuntimeError("mobile/latest.json has no tag")
+
+    request = urllib.request.Request(
+        LEGACY_RELEASE_API.format(LEGACY_REPO, tag), headers=headers
+    )
     with urllib.request.urlopen(request, timeout=30) as response:
         payload = json.load(response)
 
-    tag = (payload.get("tag_name") or "").strip()
     asset = next(
         (a for a in payload.get("assets", []) if a.get("name") == LEGACY_ASSET_NAME),
         None,
     )
     if asset is None:
-        raise RuntimeError("release {} has no {} asset".format(tag or "?", LEGACY_ASSET_NAME))
+        raise RuntimeError("release {} has no {} asset".format(tag, LEGACY_ASSET_NAME))
 
     digest = asset.get("digest") or ""
     sha = digest.split(":", 1)[1] if digest.startswith("sha256:") else ""
@@ -462,21 +474,54 @@ def _github_release_metadata() -> dict:
 
 
 def _cached_legacy(cache_dir: Path) -> Path | None:
-    cached = list(cache_dir.glob("legacy-*.sqlite"))
+    cached = list(cache_dir.glob("mobile-*.sqlite"))
     if not cached:
         return None
     return max(cached, key=lambda p: p.stat().st_mtime)
 
 
+def _local_mobile_db(log=print) -> dict | None:
+    """Use the database committed in this repo, when present."""
+    if not DEFAULT_MOBILE_DB.exists():
+        return None
+    checksum = sha256_file(DEFAULT_MOBILE_DB)
+    version = "local"
+    try:
+        version = "v" + str(json.loads(MOBILE_VERSION_FILE.read_text(encoding="utf-8"))["version"])
+    except Exception:  # noqa: BLE001 - the version label is informational only
+        pass
+    log(
+        "  committed mobile database: {} (sha256 {})".format(
+            DEFAULT_MOBILE_DB.relative_to(REPO_ROOT), checksum[:12]
+        )
+    )
+    return {
+        "path": DEFAULT_MOBILE_DB,
+        "version": version,
+        "checksum": checksum,
+        "url": None,
+    }
+
+
 def fetch_legacy_release(cache_dir: Path, *, allow_network: bool = True,
-                         log=print) -> dict:
-    """Return {path, version, checksum, url} for the newest Gujarati release."""
+                         log=print, tag: str | None = None) -> dict:
+    """Return {path, version, checksum, url} for the mobile database.
+
+    Without an explicit tag, prefer the committed mobile/database/database.sqlite
+    so CI builds from the same file that ships in the repo. Fall back to the
+    newest mobile-v* release (mobile/latest.json) when the file is absent.
+    """
+    if tag is None:
+        local = _local_mobile_db(log=log)
+        if local is not None:
+            return local
+
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     meta = None
     if allow_network:
         try:
-            meta = _github_release_metadata()
+            meta = _github_release_metadata(tag)
             log("  GitHub release: {} ({} bytes)".format(meta["version"], meta["size"] or "?"))
         except Exception as exc:  # noqa: BLE001 - network/API failure is expected
             log("  ! GitHub API unavailable: {}".format(exc))
@@ -485,8 +530,8 @@ def fetch_legacy_release(cache_dir: Path, *, allow_network: bool = True,
         path = _cached_legacy(cache_dir)
         if path is None:
             raise RuntimeError(
-                "no cached Gujarati database and the GitHub API is unavailable; "
-                "pass --legacy /path/to/database.sqlite"
+                "no committed mobile database, no cached release, and the GitHub API "
+                "is unavailable; pass --legacy /path/to/database.sqlite"
             )
         checksum = sha256_file(path)
         log("  using cached release: {}".format(path.name))
@@ -497,16 +542,16 @@ def fetch_legacy_release(cache_dir: Path, *, allow_network: bool = True,
             "url": None,
         }
 
-    tag = meta["version"] or "unknown"
+    resolved_tag = meta["version"] or "unknown"
     expected = meta["sha256"]
-    stem = "legacy-{}-{}".format(tag, (expected or "nohash")[:12])
+    stem = "mobile-{}-{}".format(resolved_tag, (expected or "nohash")[:12])
     path = cache_dir / (stem + ".sqlite")
 
     if path.exists():
         actual = sha256_file(path)
         if not expected or actual == expected:
             log("  cache hit: {}".format(path.name))
-            return {"path": path, "version": tag, "checksum": actual, "url": meta["url"]}
+            return {"path": path, "version": resolved_tag, "checksum": actual, "url": meta["url"]}
         log("  cache checksum mismatch, re-downloading")
         path.unlink()
 
@@ -525,7 +570,7 @@ def fetch_legacy_release(cache_dir: Path, *, allow_network: bool = True,
         )
     os.replace(partial, path)
     log("  saved {} (sha256 {})".format(path.name, actual[:12]))
-    return {"path": path, "version": tag, "checksum": actual, "url": meta["url"]}
+    return {"path": path, "version": resolved_tag, "checksum": actual, "url": meta["url"]}
 
 
 def resolve_legacy(spec: str, cache_dir: Path, *, allow_network: bool,
@@ -1481,7 +1526,7 @@ def print_summary(report: dict) -> None:
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Build a combined 5-language database from Divine Pearl + dnaaa-v2 legacy.",
+        description="Build a combined 5-language database from Divine Pearl + the mobile Gujarati database.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
@@ -1493,7 +1538,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--legacy",
         default="auto",
-        help="'auto' to download the newest dnaaa-v2 release, a file path, or 'skip'",
+        help="'auto' to use mobile/database/database.sqlite (or the newest mobile release), a file path, or 'skip'",
     )
     parser.add_argument(
         "--out",

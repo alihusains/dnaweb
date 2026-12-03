@@ -4,11 +4,14 @@ The CMS content is built from two independent sources:
 
 | Slice | Source | Languages |
 |---|---|---|
-| Gujarati | `alihusains/dnaaa-v2` GitHub release (`database.sqlite`) | `gu` |
+| Gujarati | `mobile/database/database.sqlite` committed in this repo (or a pinned `mobile-v*` release) | `gu` |
 | Divine Pearl | a `.sqlite` file published by the Divine Pearl repo | `en`, `ur`, `ro`, `az` |
 
 `migrationscripts/dp-dna-combined.py` merges them into one database with
-deterministic ids. `migrationscripts/publish-turso.mjs` replaces only the
+deterministic ids. The Gujarati source is the schema v4 mobile database
+maintained by `.github/workflows/mobile-db.yml`; see
+[`mobile/README.md`](../mobile/README.md) and
+[`mobile/QURAN_SCHEMA.md`](../mobile/QURAN_SCHEMA.md). `migrationscripts/publish-turso.mjs` replaces only the
 content tables in Turso (`users` and the `divine_pearl_*` bookkeeping tables
 are left alone). `generate-dbs.mjs` then splits the result into the encrypted
 per-language files that ship to users.
@@ -51,7 +54,7 @@ Inputs:
 | Input | Meaning |
 |---|---|
 | `lane` | `gu`, `dp`, or `all`. The first ever run must be `all`. |
-| `gu_tag` | Pin a specific `dnaaa-v2` release tag. Empty = newest release. |
+| `gu_tag` | Pin a specific mobile database release tag (for example `mobile-v2.66`). Empty = the committed `mobile/database/database.sqlite`. |
 | `dp_url` | Direct URL to the Divine Pearl `.sqlite`. Empty = newest release in the `DP_REPO` repo. |
 | `dp_sha256` | Optional checksum check for the downloaded Divine Pearl file. |
 | `publish_turso` | Replace the production Turso content. Default on. |
