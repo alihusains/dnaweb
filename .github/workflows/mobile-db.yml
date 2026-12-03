@@ -192,9 +192,11 @@ jobs:
         if: inputs.create_release && (env.CHANGED == '1' || inputs.force)
         run: |
           UPDATED_AT=$(TZ=Asia/Dubai date '+%d-%m-%Y %H:%M:%S GMT+4')
+          # latest stays X.YY because the app compares numeric versions.
+          # The tag may carry a patch suffix when a release is republished.
           cat <<EOF > mobile/latest.json
           {
-            "latest": "${RELEASE_VERSION}",
+            "latest": "${DB_VERSION}",
             "tag": "${RELEASE_TAG}",
             "updated_at": "${UPDATED_AT}"
           }

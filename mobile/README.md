@@ -87,7 +87,21 @@ release asset when `gu_tag` is provided.
 ## Delivery
 
 GitHub release assets are required because jsDelivr cannot serve files over
-20 MB:
+20 MB. Clients must not hardcode a release tag; read the small pointer first:
+
+```text
+https://raw.githubusercontent.com/alihusains/dnaweb/main/mobile/latest.json
+```
+
+```json
+{
+  "latest": "2.66",
+  "tag": "mobile-v2.66",
+  "updated_at": "03-12-2026 14:23:01 GMT+4"
+}
+```
+
+Then download the asset for that tag:
 
 ```text
 https://github.com/alihusains/dnaweb/releases/download/mobile-v2.66/database.sqlite
@@ -96,5 +110,20 @@ https://github.com/alihusains/dnaweb/releases/download/mobile-v2.66/quran_tafsir
 https://github.com/alihusains/dnaweb/releases/download/mobile-v2.66/metadata.json
 ```
 
-Download `metadata.json` first and verify the size and SHA-256 after the
-transfer.
+| client need | asset |
+|---|---|
+| full Quran including tafsir | `database.sqlite` |
+| v2/events plus Quran text, no tafsir | `database-base.sqlite` |
+| tafsir only, on demand | `quran_tafsir.sqlite` |
+
+The mobile app currently reads only `v2` and `events`, so it downloads
+`database-base.sqlite` and saves it as `database.sqlite`. The base keeps the
+`quran_final` view, so it can move to the Quran layer without another
+download. Download `metadata.json` to verify the expected size and SHA-256
+before swapping a database into place.
+
+Release tags are immutable. Publish the release before updating the app, and
+keep `mobile/latest.json` on `main` in sync with the newest tag. `latest` is
+always the two-part database version (for example `2.66`); the tag may add a
+patch suffix (for example `mobile-v2.66.1`) when the same database version is
+republished.
